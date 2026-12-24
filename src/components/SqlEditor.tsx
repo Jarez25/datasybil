@@ -1,8 +1,8 @@
 import React, { useRef, useState, useEffect } from 'react';
 import Editor, { OnMount } from '@monaco-editor/react';
-import { getStatementAtLine } from '../utils/sqlParser';
+import { getStatementAt } from '../utils/sqlParser';
 import { createSqlCompletionProvider } from '../utils/sqlIntelliSense';
-import { DatabaseMetadata } from '../types';
+import { DatabaseMetadata, DriverType } from '../types';
 import { Play } from 'lucide-react';
 
 interface Props {
@@ -12,6 +12,7 @@ interface Props {
   onActiveQueryChange?: (query: string) => void;
   isExecuting: boolean;
   metadata?: DatabaseMetadata | null;
+  driver?: DriverType | null;
 }
 
 export const SqlEditor: React.FC<Props> = ({
@@ -21,6 +22,7 @@ export const SqlEditor: React.FC<Props> = ({
   onActiveQueryChange,
   isExecuting,
   metadata,
+  driver = null,
 }) => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const editorRef = useRef<any>(null);
@@ -30,6 +32,12 @@ export const SqlEditor: React.FC<Props> = ({
   const decorationsRef = useRef<any>([]);
   const metadataRef = useRef(metadata);
   metadataRef.current = metadata;
+  // Los comandos de Monaco se registran una sola vez: leen estas referencias
+  // para usar siempre la pestaña y la conexión actuales.
+  const onExecuteRef = useRef(onExecute);
+  onExecuteRef.current = onExecute;
+  const driverRef = useRef(driver);
+  driverRef.current = driver;
   const [activeStatementInfo, setActiveStatementInfo] = useState<{
     startLine: number;
     endLine: number;
@@ -48,16 +56,11 @@ export const SqlEditor: React.FC<Props> = ({
       if (selectedText) return selectedText;
     }
 
-    // 2. Otherwise execute statement at cursor
+    // 2. Otherwise execute statement at cursor (nothing if the cursor is not on one)
     const position = editor.getPosition();
-    if (position) {
-      const stmt = getStatementAtLine(editor.getValue(), position.lineNumber);
-      if (stmt && stmt.sql.trim()) {
-        return stmt.sql;
-      }
-    }
-
-    return editor.getValue().trim();
+    if (!position) return '';
+    const stmt = getStatementAt(editor.getValue(), position.lineNumber, position.column, driverRef.current);
+    return stmt?.sql ?? '';
   };
 
   const updateStatementDecoration = () => {
@@ -88,11 +91,11 @@ export const SqlEditor: React.FC<Props> = ({
     const position = editor.getPosition();
     if (!position) return;
 
-    const stmt = getStatementAtLine(currentSql, position.lineNumber);
+    const stmt = getStatementAt(currentSql, position.lineNumber, position.column, driverRef.current);
     if (!stmt) {
       setActiveStatementInfo(null);
       decorationsRef.current = editor.deltaDecorations(decorationsRef.current, []);
-      onActiveQueryChange?.(currentSql.trim());
+      onActiveQueryChange?.('');
       return;
     }
 
@@ -130,8 +133,7 @@ export const SqlEditor: React.FC<Props> = ({
 
     // Command: Ctrl+Enter / Cmd+Enter runs selected or current statement
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
-      const query = getQueryToRun();
-      onExecute(query);
+      onExecuteRef.current(getQueryToRun());
     });
 
     // Listen to cursor movement to highlight statement under cursor
@@ -161,7 +163,7 @@ export const SqlEditor: React.FC<Props> = ({
 
   useEffect(() => {
     updateStatementDecoration();
-  }, [value]);
+  }, [value, driver]);
 
   return (
     <div className="w-full h-full relative overflow-hidden bg-[#1e1e1e] flex flex-col">

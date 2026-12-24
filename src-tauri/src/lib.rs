@@ -10,12 +10,12 @@ use tauri::{AppHandle, State};
 
 #[tauri::command]
 async fn get_saved_connections(app: AppHandle) -> Result<Vec<ConnectionConfig>, String> {
-    storage::load_connections(&app).await
+    storage::open_store(&app)?.load().await
 }
 
 #[tauri::command]
 async fn save_connection(app: AppHandle, config: ConnectionConfig) -> Result<(), String> {
-    storage::save_connection(&app, config).await
+    storage::open_store(&app)?.save(config).await
 }
 
 #[tauri::command]
@@ -25,7 +25,7 @@ async fn delete_saved_connection(
     manager: State<'_, DatabaseManager>,
 ) -> Result<(), String> {
     let _ = manager.disconnect(&id).await;
-    storage::delete_connection(&app, &id).await
+    storage::open_store(&app)?.delete(&id).await
 }
 
 #[tauri::command]
@@ -45,9 +45,13 @@ async fn export_query_result(
 
 #[tauri::command]
 async fn connect_db(
-    config: ConnectionConfig,
+    app: AppHandle,
+    mut config: ConnectionConfig,
     manager: State<'_, DatabaseManager>,
 ) -> Result<String, String> {
+    if !matches!(config.driver, DriverType::Sqlite) {
+        storage::open_store(&app)?.fill_password(&mut config).await?;
+    }
     manager.connect(config).await
 }
 
@@ -70,10 +74,20 @@ async fn get_schema_metadata(
 #[tauri::command]
 async fn execute_query(
     id: String,
+    session_id: String,
     sql: String,
     manager: State<'_, DatabaseManager>,
 ) -> Result<QueryResult, String> {
-    manager.execute_query(&id, &sql).await
+    manager.execute_query(&id, &session_id, &sql).await
+}
+
+#[tauri::command]
+async fn close_session(
+    session_id: String,
+    manager: State<'_, DatabaseManager>,
+) -> Result<(), String> {
+    manager.close_session(&session_id).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -99,6 +113,7 @@ async fn create_demo_sqlite(manager: State<'_, DatabaseManager>) -> Result<Strin
         database: Some("demo.db".to_string()),
         file_path: Some(":memory:".to_string()),
         ssl_mode: None,
+        create_if_missing: None,
     };
 
     manager.connect(config).await?;
@@ -153,12 +168,9 @@ async fn create_demo_sqlite(manager: State<'_, DatabaseManager>) -> Result<Strin
             (5, 5, 2, 399.98, 'completed');
     "#;
 
-    for statement in init_sql.split(';') {
-        let trimmed = statement.trim();
-        if !trimmed.is_empty() {
-            let _ = manager.execute_query(&id, trimmed).await?;
-        }
-    }
+    const SETUP_SESSION: &str = "demo-setup";
+    manager.execute_query(&id, SETUP_SESSION, init_sql).await?;
+    manager.close_session(SETUP_SESSION).await;
 
     Ok(id)
 }
@@ -179,6 +191,7 @@ pub fn run() {
             disconnect_db,
             get_schema_metadata,
             execute_query,
+            close_session,
             validate_sql,
             create_demo_sqlite,
             export_query_result

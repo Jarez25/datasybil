@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { ConnectionConfig, DatabaseMetadata, QueryResult, QueryTab, TableMetadata } from './types';
+import { extractStatements } from './utils/sqlParser';
 import { Sidebar, FormulaType } from './components/Sidebar';
 import { NewConnectionModal } from './components/NewConnectionModal';
 import { SqlEditor } from './components/SqlEditor';
@@ -22,7 +23,6 @@ import './App.css';
 
 export function App() {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
-  const [activeConnectionId, setActiveConnectionId] = useState<string | null>(null);
   const [metadataMap, setMetadataMap] = useState<Record<string, DatabaseMetadata>>({});
   const [isNewConnModalOpen, setIsNewConnModalOpen] = useState(false);
   const [isDemoLoading, setIsDemoLoading] = useState(false);
@@ -46,6 +46,23 @@ export function App() {
   const [bottomTab, setBottomTab] = useState<'results' | 'messages'>('results');
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  // La conexión pertenece a la pestaña: lo que muestra la cabecera es siempre
+  // donde se ejecuta.
+  const activeConnectionId = activeTab.connectionId;
+  // Pestañas ejecutando ahora (bloqueo inmediato, antes del siguiente render).
+  const runningTabs = useRef(new Set<string>());
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  const connectionsRef = useRef(connections);
+  connectionsRef.current = connections;
+
+  const updateTab = (tabId: string, changes: Partial<QueryTab>) =>
+    setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, ...changes } : t)));
+
+  const showTabError = (tabId: string, error: string) => {
+    updateTab(tabId, { error, messages: [], isExecuting: false });
+    setBottomTab('messages');
+  };
 
   const [connectingIds, setConnectingIds] = useState<Record<string, boolean>>({});
 
@@ -60,13 +77,14 @@ export function App() {
       if (saved && saved.length > 0) {
         setConnections(saved);
         const first = saved[0];
-        setActiveConnectionId(first.id);
+        setTabs((prev) => prev.map((t) => ({ ...t, connectionId: t.connectionId ?? first.id })));
         activateAndConnect(first);
       } else {
         handleLoadDemo();
       }
     } catch (err) {
       console.error('Failed to load saved connections, loading demo:', err);
+      showTabError(activeTabId, `No se pudieron cargar las conexiones guardadas: ${err}`);
       handleLoadDemo();
     }
   };
@@ -81,18 +99,21 @@ export function App() {
       }
       const meta: DatabaseMetadata = await invoke('get_schema_metadata', { id });
       setMetadataMap((prev) => ({ ...prev, [id]: meta }));
-      setTabs((prev) =>
-        prev.map((t) => (t.id === activeTabId ? { ...t, connectionId: id } : t))
-      );
     } catch (err) {
       console.error(`Error conectando a ${config.name}:`, err);
+      // Se muestra en las pestañas que usan esta conexión.
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.connectionId === id ? { ...t, error: `No se pudo conectar a ${config.name}: ${err}`, messages: [] } : t
+        )
+      );
+      setBottomTab('messages');
     } finally {
       setConnectingIds((prev) => ({ ...prev, [id]: false }));
     }
   };
 
   const handleSelectConnection = (id: string) => {
-    setActiveConnectionId(id);
     setTabs((prev) =>
       prev.map((t) => (t.id === activeTabId ? { ...t, connectionId: id } : t))
     );
@@ -117,7 +138,6 @@ export function App() {
         if (prev.some((c) => c.id === demoId)) return prev;
         return [demoConfig, ...prev];
       });
-      setActiveConnectionId(demoId);
 
       // Fetch metadata
       const meta: DatabaseMetadata = await invoke('get_schema_metadata', { id: demoId });
@@ -149,13 +169,18 @@ export function App() {
     const finalConfig = { ...config, id: connId };
 
     // Persist to native storage
-    await invoke('save_connection', { config: finalConfig });
+    try {
+      await invoke('save_connection', { config: finalConfig });
+    } catch (err) {
+      await invoke('disconnect_db', { id: connId }).catch(() => undefined);
+      throw err;
+    }
 
+    // La contraseña ya está en el almacén seguro: no se guarda en la interfaz.
     setConnections((prev) => {
       const filtered = prev.filter((c) => c.id !== connId);
-      return [...filtered, finalConfig];
+      return [...filtered, { ...finalConfig, password: undefined }];
     });
-    setActiveConnectionId(connId);
 
     // Fetch schema metadata
     const meta: DatabaseMetadata = await invoke('get_schema_metadata', { id: connId });
@@ -182,14 +207,9 @@ export function App() {
         return copy;
       });
 
-      if (activeConnectionId === id) {
-        const remaining = connections.filter((c) => c.id !== id);
-        const nextConn = remaining[0] || null;
-        setActiveConnectionId(nextConn?.id || null);
-        if (nextConn) {
-          activateAndConnect(nextConn);
-        }
-      }
+      // Las pestañas que la usaban quedan sin conexión: cambiarlas a otra en
+      // silencio podría ejecutar en una base que no es la esperada.
+      setTabs((prev) => prev.map((t) => (t.connectionId === id ? { ...t, connectionId: null } : t)));
     } catch (err) {
       console.error('Error al eliminar la conexión:', err);
     }
@@ -202,61 +222,120 @@ export function App() {
     }
   };
 
-  const handleExecuteQuery = async (targetConnId?: string, overrideSql?: string) => {
-    const connId = targetConnId || activeTab.connectionId || activeConnectionId;
+  /**
+   * Ejecuta `overrideSql` (o todo el script) en la sesión propia de la pestaña.
+   * Un texto vacío significa que el cursor no está sobre ninguna consulta.
+   * Varias sentencias se ejecutan en orden y se detienen en el primer error.
+   */
+  const handleExecuteQuery = async (
+    targetConnId?: string,
+    overrideSql?: string,
+    tabId: string = activeTabId
+  ) => {
+    const tab = tabsRef.current.find((t) => t.id === tabId);
+    const connId = targetConnId ?? tab?.connectionId ?? null;
     if (!connId) {
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? { ...t, error: 'Por favor selecciona o crea una conexión antes de ejecutar.' }
-            : t
-        )
+      showTabError(tabId, 'Por favor selecciona o crea una conexión antes de ejecutar.');
+      return;
+    }
+    if (runningTabs.current.has(tabId)) return;
+
+    const conn = connectionsRef.current.find((c) => c.id === connId);
+    const querySql = overrideSql ?? tab?.sql ?? '';
+    const statements = extractStatements(querySql, conn?.driver ?? null);
+    if (statements.length === 0) {
+      showTabError(
+        tabId,
+        overrideSql === ''
+          ? 'El cursor no está sobre ninguna consulta. Colócalo dentro de la consulta o selecciona el texto a ejecutar.'
+          : 'No hay ninguna consulta para ejecutar.'
       );
-      setBottomTab('messages');
       return;
     }
 
-    const querySql = overrideSql || activeTab.sql;
-    if (!querySql.trim()) return;
+    runningTabs.current.add(tabId);
+    updateTab(tabId, { isExecuting: true, error: null, messages: [] });
 
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === activeTabId
-          ? { ...t, isExecuting: true, error: null }
-          : t
-      )
-    );
-
+    const messages: string[] = [];
+    let shown: QueryResult | null = null;
+    let error: string | null = null;
     try {
-      // Execute via Rust backend
-      const result = await invoke<QueryResult>('execute_query', {
-        id: connId,
-        sql: querySql,
-      });
+      const isActive: boolean = await invoke('is_connection_active', { id: connId });
+      if (!isActive) {
+        if (!conn) throw 'La conexión no existe.';
+        await activateAndConnect(conn);
+        if (!(await invoke<boolean>('is_connection_active', { id: connId }))) {
+          throw `No se pudo conectar a ${conn.name}.`;
+        }
+      }
 
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? { ...t, result, isExecuting: false, error: null }
-            : t
-        )
-      );
-      setBottomTab('results');
-    } catch (err: unknown) {
-      const errorMsg =
-        typeof err === 'string'
-          ? err
-          : (err as Error)?.message || 'Error desconocido al ejecutar la consulta';
-
-      setTabs((prev) =>
-        prev.map((t) =>
-          t.id === activeTabId
-            ? { ...t, error: errorMsg, isExecuting: false }
-            : t
-        )
-      );
-      setBottomTab('messages');
+      for (const [index, statement] of statements.entries()) {
+        const label = statements.length > 1 ? `[${index + 1}/${statements.length}] ` : '';
+        const preview = statement.sql.replace(/\s+/g, ' ').slice(0, 80);
+        try {
+          const result = await invoke<QueryResult>('execute_query', {
+            id: connId,
+            sessionId: tabId,
+            sql: statement.sql,
+          });
+          messages.push(
+            `${label}${preview} → ${
+              result.columns.length > 0
+                ? `${result.rows.length} filas`
+                : `${result.rows_affected} filas afectadas`
+            } (${result.execution_time_ms} ms)`
+          );
+          if (result.notice) messages.push(`   ${result.notice}`);
+          // Se muestra el último resultado con filas; si no hay, el último.
+          if (result.columns.length > 0 || !shown || shown.columns.length === 0) shown = result;
+        } catch (err) {
+          error =
+            statements.length > 1
+              ? `Error en la sentencia ${index + 1} de ${statements.length} (${preview}):\n${err}`
+              : String(err);
+          if (index + 1 < statements.length) {
+            messages.push(`Se detuvo la ejecución: ${statements.length - index - 1} sentencias no se ejecutaron.`);
+          }
+          break;
+        }
+      }
+    } catch (err) {
+      error = typeof err === 'string' ? err : (err as Error)?.message || 'Error desconocido al ejecutar la consulta';
     }
+
+    runningTabs.current.delete(tabId);
+    updateTab(tabId, {
+      isExecuting: false,
+      error,
+      messages,
+      ...(shown ? { result: shown } : {}),
+    });
+    if (tabId === activeTabId || !tabsRef.current.some((t) => t.id === activeTabId)) {
+      setBottomTab(error || !shown || shown.columns.length === 0 ? 'messages' : 'results');
+    }
+  };
+
+  /** Abre una pestaña para una tabla; reutiliza la activa si es de otra tabla y no se editó. */
+  const openQueryTab = (connId: string, title: string, sql: string): string => {
+    const current = tabsRef.current.find((t) => t.id === activeTabId);
+    const reusable =
+      current &&
+      !current.isExecuting &&
+      current.generatedSql !== undefined &&
+      current.generatedSql === current.sql &&
+      current.connectionId === connId;
+    const tabId = reusable ? current.id : `tab-${Date.now()}`;
+    const fields = { title, sql, generatedSql: sql, connectionId: connId };
+    if (reusable) {
+      updateTab(tabId, fields);
+    } else {
+      setTabs((prev) => [
+        ...prev,
+        { id: tabId, ...fields, result: null, isExecuting: false, error: null },
+      ]);
+    }
+    setActiveTabId(tabId);
+    return tabId;
   };
 
   const getQuotedIdentifier = (driver: string, tableName: string, schemaName?: string) => {
@@ -269,30 +348,29 @@ export function App() {
     }
   };
 
-  const handleSelectTableForQuery = (table: TableMetadata, schemaName?: string) => {
+  const handleSelectTableForQuery = (
+    table: TableMetadata,
+    schemaName: string | undefined,
+    connId: string
+  ) => {
     if (!table || !table.name) return;
-    const currentConn = connections.find(c => c.id === (activeTab.connectionId || activeConnectionId));
+    const currentConn = connections.find((c) => c.id === connId);
     const driver = currentConn?.driver || 'sqlite';
     const tableId = getQuotedIdentifier(driver, table.name, schemaName);
     const sql = `SELECT * FROM ${tableId} LIMIT 100;`;
 
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === activeTabId
-          ? { ...t, sql, title: table.name }
-          : t
-      )
-    );
-    handleExecuteQuery(undefined, sql);
+    const tabId = openQueryTab(connId, table.name, sql);
+    handleExecuteQuery(connId, sql, tabId);
   };
 
   const handleSelectFormula = (
     formula: FormulaType,
     table: TableMetadata,
-    schemaName?: string
+    schemaName: string | undefined,
+    connId: string
   ) => {
     if (!table || !table.name) return;
-    const currentConn = connections.find(c => c.id === (activeTab.connectionId || activeConnectionId));
+    const currentConn = connections.find((c) => c.id === connId);
     const driver = currentConn?.driver || 'sqlite';
     const tableId = getQuotedIdentifier(driver, table.name, schemaName);
 
@@ -319,16 +397,9 @@ export function App() {
       sql = `INSERT INTO ${tableId} (${cols.join(', ')})\nVALUES (${placeholders.join(', ')});`;
     }
 
-    setTabs((prev) =>
-      prev.map((t) =>
-        t.id === activeTabId
-          ? { ...t, sql, title: `${table.name} (${formula})` }
-          : t
-      )
-    );
-
+    const tabId = openQueryTab(connId, `${table.name} (${formula})`, sql);
     if (formula !== 'insert') {
-      handleExecuteQuery(undefined, sql);
+      handleExecuteQuery(connId, sql, tabId);
     }
   };
 
@@ -361,6 +432,8 @@ export function App() {
   const handleCloseTab = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (tabs.length === 1) return;
+    // Cierra su sesión: el servidor revierte lo que no se confirmó.
+    invoke('close_session', { sessionId: id }).catch(() => undefined);
     const remaining = tabs.filter((t) => t.id !== id);
     setTabs(remaining);
     if (activeTabId === id) {
@@ -428,9 +501,12 @@ export function App() {
                 }}
                 className="bg-transparent text-zinc-200 outline-none cursor-pointer font-medium"
               >
-                {connections.length === 0 ? (
-                  <option value="">Sin conexiones</option>
-                ) : (
+                {(connections.length === 0 || !activeConnectionId) && (
+                  <option value="" disabled>
+                    {connections.length === 0 ? 'Sin conexiones' : 'Elige una conexión'}
+                  </option>
+                )}
+                {connections.length > 0 && (
                   connections.map((c) => (
                     <option key={c.id} value={c.id} className="bg-zinc-900 text-zinc-200">
                       {c.name} ({c.driver.toUpperCase()})
@@ -514,7 +590,7 @@ export function App() {
             {/* Run Query Split Button (DataGrip style) */}
             <div className="flex items-center rounded-lg shadow-sm shadow-emerald-950">
               <button
-                onClick={() => handleExecuteQuery(undefined, activeCursorQuery || undefined)}
+                onClick={() => handleExecuteQuery(undefined, activeCursorQuery)}
                 disabled={activeTab.isExecuting || !activeConnectionId}
                 className="flex items-center gap-2 px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-medium text-xs rounded-l-lg transition disabled:opacity-40"
                 title={activeCursorQuery ? 'Ejecutar consulta activa en cursor (Ctrl + Enter)' : 'Ejecutar consulta (Ctrl + Enter)'}
@@ -547,7 +623,7 @@ export function App() {
                   >
                     <button
                       onClick={() => {
-                        handleExecuteQuery(undefined, activeCursorQuery || undefined);
+                        handleExecuteQuery(undefined, activeCursorQuery);
                         setIsRunMenuOpen(false);
                       }}
                       className="w-full flex flex-col px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
@@ -619,11 +695,8 @@ export function App() {
               onExecute={(queryToRun) => handleExecuteQuery(undefined, queryToRun)}
               onActiveQueryChange={setActiveCursorQuery}
               isExecuting={activeTab.isExecuting}
-              metadata={
-                (activeTab.connectionId && metadataMap[activeTab.connectionId]) ||
-                (activeConnectionId && metadataMap[activeConnectionId]) ||
-                null
-              }
+              metadata={(activeConnectionId && metadataMap[activeConnectionId]) || null}
+              driver={connections.find((c) => c.id === activeConnectionId)?.driver ?? null}
             />
           </div>
 
@@ -681,6 +754,13 @@ export function App() {
                 <ResultsGrid result={activeTab.result} tableName={activeTab.title} />
               ) : (
                 <div className="p-4 h-full overflow-auto font-mono text-xs select-text">
+                  {activeTab.messages && activeTab.messages.length > 0 && (
+                    <div className="mb-3 space-y-1 text-zinc-300">
+                      {activeTab.messages.map((m, i) => (
+                        <div key={i} className="whitespace-pre-wrap">{m}</div>
+                      ))}
+                    </div>
+                  )}
                   {activeTab.error ? (
                     <div className="flex items-start gap-2.5 p-3 bg-rose-950/40 border border-rose-800 rounded-lg text-rose-200">
                       <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />

@@ -183,6 +183,25 @@ Los artefactos se generarán en:
 
 ---
 
+## 🧪 Pruebas
+
+```bash
+npm test                         # separador de consultas (por motor)
+cd src-tauri && cargo test --lib # motor, sesiones y almacén de conexiones
+```
+
+Pruebas contra servidores reales (opcionales, usan bases de prueba):
+
+```bash
+DATASYBIL_TEST_MYSQL="puerto,usuario,clave" cargo test --lib -- --ignored mysql_real
+DATASYBIL_TEST_PG="puerto,usuario,clave" cargo test --lib -- --ignored postgres_real
+cargo test --lib -- --ignored almacen_real   # almacén de contraseñas del sistema
+```
+
+Las contraseñas de las conexiones se guardan en el almacén seguro del sistema (Administrador de credenciales en Windows, Secret Service en Linux), no en `connections.json`.
+
+---
+
 ## ⌨️ Atajos de Teclado Útiles
 
 | Atajo | Acción |

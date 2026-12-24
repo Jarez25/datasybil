@@ -11,6 +11,8 @@ export interface ConnectionConfig {
   database?: string;
   file_path?: string;
   ssl_mode?: string;
+  /** Solo SQLite, al crear la conexión. */
+  create_if_missing?: boolean;
 }
 
 export interface ColumnMetadata {
@@ -48,6 +50,7 @@ export interface QueryResult {
   rows: (string | number | boolean | null | object)[][];
   execution_time_ms: number;
   rows_affected: number;
+  notice?: string;
 }
 
 export interface QueryTab {
@@ -58,4 +61,8 @@ export interface QueryTab {
   result: QueryResult | null;
   isExecuting: boolean;
   error: string | null;
+  /** Registro de la última ejecución, una línea por sentencia. */
+  messages?: string[];
+  /** SQL generado al abrir una tabla: si no se edita, la pestaña se reutiliza. */
+  generatedSql?: string;
 }

@@ -3,11 +3,22 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 // @ts-expect-error type error without @types/node package
 import process from "node:process";
+// @ts-expect-error type error without @types/node package
+import { fileURLToPath } from "node:url";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
+  // Acceso a los módulos ESM de Monaco para empaquetar solo lo necesario (src/monaco.ts)
+  resolve: {
+    alias: [
+      {
+        find: /^monaco-esm\/(.*)$/,
+        replacement: fileURLToPath(new URL("./node_modules/monaco-editor/esm/vs/", import.meta.url)) + "$1",
+      },
+    ],
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

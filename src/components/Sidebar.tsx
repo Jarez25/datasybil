@@ -33,8 +33,13 @@ interface Props {
   onLoadDemo: () => void;
   onRefreshMetadata: (id: string) => void;
   onDeleteConnection?: (id: string) => void;
-  onSelectTableForQuery: (table: TableMetadata, schemaName?: string) => void;
-  onSelectFormula: (formula: FormulaType, table: TableMetadata, schemaName?: string) => void;
+  onSelectTableForQuery: (table: TableMetadata, schemaName: string | undefined, connectionId: string) => void;
+  onSelectFormula: (
+    formula: FormulaType,
+    table: TableMetadata,
+    schemaName: string | undefined,
+    connectionId: string
+  ) => void;
   isDemoLoading: boolean;
   connectingIds?: Record<string, boolean>;
 }
@@ -268,7 +273,7 @@ export const Sidebar: React.FC<Props> = ({
                                     <div key={table.name} className="relative">
                                       <div
                                         onClick={(e) => toggleTable(tableKey, e)}
-                                        onDoubleClick={() => onSelectTableForQuery(table, schema.name)}
+                                        onDoubleClick={() => onSelectTableForQuery(table, schema.name, conn.id)}
                                         className="flex items-center justify-between px-2 py-1 rounded hover:bg-zinc-900 cursor-pointer text-zinc-300 hover:text-zinc-100 group"
                                         title={`Doble clic para consultar filas de ${table.name}`}
                                       >
@@ -301,7 +306,7 @@ export const Sidebar: React.FC<Props> = ({
                                           <button
                                             onClick={(e) => {
                                               e.stopPropagation();
-                                              onSelectTableForQuery(table, schema.name);
+                                              onSelectTableForQuery(table, schema.name, conn.id);
                                             }}
                                             title="Ver primeras 100 líneas"
                                             className="p-0.5 hover:text-emerald-400 transition"
@@ -332,7 +337,7 @@ export const Sidebar: React.FC<Props> = ({
                                           </div>
                                           <button
                                             onClick={() => {
-                                              onSelectFormula('count', table, schema.name);
+                                              onSelectFormula('count', table, schema.name, conn.id);
                                               setOpenMenuTableKey(null);
                                             }}
                                             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
@@ -342,7 +347,7 @@ export const Sidebar: React.FC<Props> = ({
                                           </button>
                                           <button
                                             onClick={() => {
-                                              onSelectFormula('select', table, schema.name);
+                                              onSelectFormula('select', table, schema.name, conn.id);
                                               setOpenMenuTableKey(null);
                                             }}
                                             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
@@ -352,7 +357,7 @@ export const Sidebar: React.FC<Props> = ({
                                           </button>
                                           <button
                                             onClick={() => {
-                                              onSelectFormula('latest', table, schema.name);
+                                              onSelectFormula('latest', table, schema.name, conn.id);
                                               setOpenMenuTableKey(null);
                                             }}
                                             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
@@ -362,7 +367,7 @@ export const Sidebar: React.FC<Props> = ({
                                           </button>
                                           <button
                                             onClick={() => {
-                                              onSelectFormula('describe', table, schema.name);
+                                              onSelectFormula('describe', table, schema.name, conn.id);
                                               setOpenMenuTableKey(null);
                                             }}
                                             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
@@ -372,7 +377,7 @@ export const Sidebar: React.FC<Props> = ({
                                           </button>
                                           <button
                                             onClick={() => {
-                                              onSelectFormula('insert', table, schema.name);
+                                              onSelectFormula('insert', table, schema.name, conn.id);
                                               setOpenMenuTableKey(null);
                                             }}
                                             className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"

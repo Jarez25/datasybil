@@ -32,6 +32,25 @@ interface SortConfig {
 }
 
 const ROW_HEIGHT = 28;
+
+const isJsonType = (type?: string) => /^jsonb?$/i.test(type ?? '');
+
+/** Texto de una celda tal como llegó del servidor (los objetos, en JSON). */
+export const cellText = (cell: unknown): string =>
+  cell === null || cell === undefined ? 'NULL' : typeof cell === 'object' ? JSON.stringify(cell) : String(cell);
+
+/**
+ * JSON de una columna JSON para mostrar indentado o exportar anidado. Si tiene
+ * números que JavaScript no puede representar exactos, se deja como texto.
+ */
+const parseJsonCell = (cell: unknown, type?: string): unknown => {
+  if (typeof cell !== 'string' || !isJsonType(type) || /\d{16,}/.test(cell)) return cell;
+  try {
+    return JSON.parse(cell);
+  } catch {
+    return cell;
+  }
+};
 const OVERSCAN = 12;
 
 export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' }) => {
@@ -93,7 +112,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
     const query = filterText.toLowerCase();
 
     return result.rows.filter((row) =>
-      row.some((cell) => (cell !== null && cell !== undefined ? String(cell).toLowerCase().includes(query) : false))
+      row.some((cell) => (cell !== null && cell !== undefined ? cellText(cell).toLowerCase().includes(query) : false))
     );
   }, [result, filterText]);
 
@@ -180,14 +199,14 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
     if (format === 'csv') {
       const headers = result.columns.map((c) => `"${c.name}"`).join(',');
       const rows = result.rows
-        .map((r) => r.map((cell) => (cell === null ? '' : `"${String(cell).replace(/"/g, '""')}"`)).join(','))
+        .map((r) => r.map((cell) => (cell === null ? '' : `"${cellText(cell).replace(/"/g, '""')}"`)).join(','))
         .join('\n');
       output = `\uFEFF${headers}\n${rows}`;
     } else if (format === 'json') {
       const records = result.rows.map((r) => {
         const obj: Record<string, unknown> = {};
         result.columns.forEach((c, i) => {
-          obj[c.name] = r[i];
+          obj[c.name] = parseJsonCell(r[i], c.data_type);
         });
         return obj;
       });
@@ -195,7 +214,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
     } else if (format === 'markdown') {
       const headers = `| ${result.columns.map((c) => c.name).join(' | ')} |`;
       const separator = `| ${result.columns.map(() => '---').join(' | ')} |`;
-      const rows = result.rows.map((r) => `| ${r.map((c) => (c === null ? 'NULL' : String(c))).join(' | ')} |`).join('\n');
+      const rows = result.rows.map((r) => `| ${r.map((c) => cellText(c)).join(' | ')} |`).join('\n');
       output = `${headers}\n${separator}\n${rows}`;
     } else if (format === 'sql') {
       const colNames = result.columns.map((c) => c.name).join(', ');
@@ -206,7 +225,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
               if (c === null) return 'NULL';
               if (typeof c === 'number') return c;
               if (typeof c === 'boolean') return c ? 1 : 0;
-              return `'${String(c).replace(/'/g, "''")}'`;
+              return `'${cellText(c).replace(/'/g, "''")}'`;
             })
             .join(', ');
           return `INSERT INTO ${tableName} (${colNames}) VALUES (${vals});`;
@@ -488,7 +507,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
                             ) : typeof cell === 'number' ? (
                               <span className="text-cyan-400">{cell}</span>
                             ) : (
-                              <span className="text-zinc-200">{String(cell)}</span>
+                              <span className="text-zinc-200">{cellText(cell)}</span>
                             )}
                           </td>
                         );
@@ -530,13 +549,12 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
             </div>
             <textarea
               readOnly
-              value={
-                selectedCell.val === null
-                  ? 'NULL'
-                  : typeof selectedCell.val === 'object'
-                  ? JSON.stringify(selectedCell.val, null, 2)
-                  : String(selectedCell.val)
-              }
+              value={(() => {
+                const parsed = parseJsonCell(selectedCell.val, result.columns[selectedCell.col]?.data_type);
+                return typeof parsed === 'object' && parsed !== null
+                  ? JSON.stringify(parsed, null, 2)
+                  : cellText(parsed);
+              })()}
               className="w-full h-64 bg-zinc-950 border border-zinc-800 rounded-lg p-3 text-xs font-mono text-zinc-200 resize-none outline-none focus:border-zinc-700 select-all"
             />
           </div>
@@ -544,7 +562,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
           <div className="p-3 border-t border-zinc-800 flex justify-end">
             <button
               onClick={() => {
-                navigator.clipboard.writeText(String(selectedCell.val ?? 'NULL'));
+                navigator.clipboard.writeText(cellText(selectedCell.val));
               }}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs rounded transition"
             >

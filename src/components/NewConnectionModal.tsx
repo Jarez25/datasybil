@@ -18,6 +18,7 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
   const [password, setPassword] = useState('');
   const [filePath, setFilePath] = useState('');
   const [sslMode, setSslMode] = useState('prefer');
+  const [createIfMissing, setCreateIfMissing] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,6 +57,7 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
       database: driver !== 'sqlite' ? database : undefined,
       file_path: driver === 'sqlite' ? filePath : undefined,
       ssl_mode: driver === 'postgres' ? sslMode : undefined,
+      create_if_missing: driver === 'sqlite' ? createIfMissing : undefined,
     };
 
     try {
@@ -140,6 +142,15 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
                 className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
               />
               <p className="text-xs text-zinc-500 mt-1">Usa :memory: para una base de datos temporal en memoria.</p>
+              <label className="flex items-center gap-2 text-xs text-zinc-300 mt-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={createIfMissing}
+                  onChange={(e) => setCreateIfMissing(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                Crear el archivo si no existe
+              </label>
             </div>
           ) : (
             <>

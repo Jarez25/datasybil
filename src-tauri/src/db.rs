@@ -1,14 +1,23 @@
-use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Instant;
-use tokio::sync::RwLock;
-use sqlx::{Column, Row, TypeInfo};
-use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
-use sqlparser::parser::Parser;
 use crate::models::{
     ColumnInfo, ColumnMetadata, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult,
     SchemaMetadata, SqlValidationResult, TableMetadata,
 };
+use futures_util::TryStreamExt;
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
+use sqlparser::parser::Parser;
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
+use sqlx::{
+    Column, ConnectOptions, Connection, Either, Executor, Row, Statement, TypeInfo, ValueRef,
+};
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::{Mutex, RwLock};
 
 pub enum ManagedPool {
     Postgres(sqlx::PgPool),
@@ -16,122 +25,144 @@ pub enum ManagedPool {
     Sqlite(sqlx::SqlitePool),
 }
 
+/// Cómo abrir una conexión nueva: lo usan tanto el pool de introspección como
+/// la sesión propia de cada pestaña.
+#[derive(Clone)]
+enum ConnectTarget {
+    Postgres(PgConnectOptions),
+    MySql(MySqlConnectOptions),
+    Sqlite(SqliteConnectOptions),
+}
+
+enum Session {
+    Postgres(PgConnection),
+    MySql(MySqlConnection),
+    Sqlite(SqliteConnection),
+}
+
+/// Sesión de una pestaña. Mantener siempre la misma conexión es lo que permite
+/// transacciones, `USE`, variables `@x` y tablas temporales.
+struct SessionSlot {
+    conn: Option<Session>,
+    /// Se ejecutó algo que depende de la sesión (BEGIN, SET, USE...). Si la
+    /// conexión se cae no se puede reabrir en silencio: se perdería ese estado.
+    stateful: bool,
+    last_used: Instant,
+}
+
+struct ManagedConnection {
+    config: ConnectionConfig,
+    pool: ManagedPool,
+    target: ConnectTarget,
+    sessions: Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>,
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Tras este tiempo sin uso se comprueba que la conexión siga viva.
+const PING_AFTER: Duration = Duration::from_secs(30);
+
 pub struct DatabaseManager {
-    pools: Arc<RwLock<HashMap<String, (ConnectionConfig, ManagedPool)>>>,
+    connections: RwLock<HashMap<String, Arc<ManagedConnection>>>,
+}
+
+impl Default for DatabaseManager {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DatabaseManager {
     pub fn new() -> Self {
         Self {
-            pools: Arc::new(RwLock::new(HashMap::new())),
+            connections: RwLock::new(HashMap::new()),
         }
     }
 
+    /// Devuelve la conexión sin retener el candado global, para que una
+    /// consulta lenta no bloquee al resto de la aplicación.
+    async fn get(&self, id: &str) -> Result<Arc<ManagedConnection>, String> {
+        self.connections
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "La conexión no está abierta".to_string())
+    }
+
     pub async fn connect(&self, config: ConnectionConfig) -> Result<String, String> {
-        let pool = match config.driver {
-            DriverType::Sqlite => {
-                let path = config.file_path.clone().unwrap_or_else(|| ":memory:".to_string());
-                let url = if path == ":memory:" {
-                    "sqlite::memory:".to_string()
-                } else {
-                    format!("sqlite://{}", path)
-                };
-
-                let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                    .max_connections(5)
-                    .connect(&url)
-                    .await
-                    .map_err(|e| format!("Error connecting to SQLite: {}", e))?;
-
-                ManagedPool::Sqlite(pool)
+        let target = connect_target(&config)?;
+        let pool = match &target {
+            ConnectTarget::Sqlite(opts) => {
+                let mut pool_opts = sqlx::sqlite::SqlitePoolOptions::new().max_connections(5);
+                if is_memory(&config) {
+                    // La base en memoria desaparece al cerrarse su última conexión.
+                    pool_opts = pool_opts
+                        .min_connections(1)
+                        .idle_timeout(None)
+                        .max_lifetime(None);
+                }
+                ManagedPool::Sqlite(
+                    pool_opts
+                        .connect_with(opts.clone())
+                        .await
+                        .map_err(|e| format!("Error al abrir SQLite: {}", e))?,
+                )
             }
-            DriverType::Postgres => {
-                let host = config.host.as_deref().unwrap_or("localhost");
-                let port = config.port.unwrap_or(5432);
-                let user = config.username.as_deref().unwrap_or("postgres");
-                let password = config.password.as_deref().unwrap_or("");
-                let db = config.database.as_deref().unwrap_or("postgres");
-                let ssl = config.ssl_mode.as_deref().unwrap_or("prefer");
-
-                let url = format!(
-                    "postgres://{}:{}@{}:{}/{}?sslmode={}",
-                    urlencoding(user),
-                    urlencoding(password),
-                    host,
-                    port,
-                    db,
-                    ssl
-                );
-
-                let pool = sqlx::postgres::PgPoolOptions::new()
+            ConnectTarget::Postgres(opts) => ManagedPool::Postgres(
+                sqlx::postgres::PgPoolOptions::new()
                     .max_connections(5)
-                    .connect(&url)
+                    .connect_with(opts.clone())
                     .await
-                    .map_err(|e| format!("Error connecting to PostgreSQL: {}", e))?;
-
-                ManagedPool::Postgres(pool)
-            }
-            DriverType::MySql => {
-                let host = config.host.as_deref().unwrap_or("localhost");
-                let port = config.port.unwrap_or(3306);
-                let user = config.username.as_deref().unwrap_or("root");
-                let password = config.password.as_deref().unwrap_or("");
-                let db = config.database.as_deref().unwrap_or("").trim();
-
-                let url = if db.is_empty() {
-                    format!(
-                        "mysql://{}:{}@{}:{}",
-                        urlencoding(user),
-                        urlencoding(password),
-                        host,
-                        port
-                    )
-                } else {
-                    format!(
-                        "mysql://{}:{}@{}:{}/{}",
-                        urlencoding(user),
-                        urlencoding(password),
-                        host,
-                        port,
-                        db
-                    )
-                };
-
-                let pool = sqlx::mysql::MySqlPoolOptions::new()
+                    .map_err(|e| format!("Error al conectar con PostgreSQL: {}", e))?,
+            ),
+            ConnectTarget::MySql(opts) => ManagedPool::MySql(
+                sqlx::mysql::MySqlPoolOptions::new()
                     .max_connections(5)
-                    .connect(&url)
+                    .connect_with(opts.clone())
                     .await
-                    .map_err(|e| format!("Error connecting to MySQL: {}", e))?;
-
-                ManagedPool::MySql(pool)
-            }
+                    .map_err(|e| format!("Error al conectar con MySQL: {}", e))?,
+            ),
         };
 
-        let mut pools = self.pools.write().await;
         let id = config.id.clone();
-        pools.insert(id.clone(), (config, pool));
+        self.connections.write().await.insert(
+            id.clone(),
+            Arc::new(ManagedConnection {
+                config,
+                pool,
+                target,
+                sessions: Mutex::new(HashMap::new()),
+            }),
+        );
         Ok(id)
     }
 
     pub async fn disconnect(&self, id: &str) -> Result<(), String> {
-        let mut pools = self.pools.write().await;
-        if pools.remove(id).is_some() {
+        if self.connections.write().await.remove(id).is_some() {
             Ok(())
         } else {
-            Err("Connection not found".to_string())
+            Err("La conexión no está abierta".to_string())
+        }
+    }
+
+    /// Cierra las sesiones de una pestaña. El servidor revierte lo que no se
+    /// haya confirmado.
+    pub async fn close_session(&self, session_id: &str) {
+        let connections: Vec<_> = self.connections.read().await.values().cloned().collect();
+        for connection in connections {
+            connection.sessions.lock().await.remove(session_id);
         }
     }
 
     pub async fn is_connected(&self, id: &str) -> bool {
-        let pools = self.pools.read().await;
-        pools.contains_key(id)
+        self.connections.read().await.contains_key(id)
     }
 
     pub async fn get_schema_metadata(&self, id: &str) -> Result<DatabaseMetadata, String> {
-        let pools = self.pools.read().await;
-        let (config, managed_pool) = pools.get(id).ok_or("Connection not found")?;
+        let connection = self.get(id).await?;
+        let config = &connection.config;
 
-        match managed_pool {
+        match &connection.pool {
             ManagedPool::Sqlite(pool) => {
                 let rows = sqlx::query(
                     "SELECT name, type FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -465,193 +496,93 @@ impl DatabaseManager {
         }
     }
 
-    pub async fn execute_query(&self, id: &str, sql: &str) -> Result<QueryResult, String> {
-        let pools = self.pools.read().await;
-        let (_, managed_pool) = pools.get(id).ok_or("Connection not found")?;
+    /// Ejecuta una sentencia en la sesión propia de la pestaña `session_id`.
+    pub async fn execute_query(
+        &self,
+        id: &str,
+        session_id: &str,
+        sql: &str,
+    ) -> Result<QueryResult, String> {
+        let connection = self.get(id).await?;
+        let slot = connection
+            .sessions
+            .lock()
+            .await
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                Arc::new(Mutex::new(SessionSlot {
+                    conn: None,
+                    stateful: false,
+                    last_used: Instant::now(),
+                }))
+            })
+            .clone();
+        let mut slot = slot
+            .try_lock()
+            .map_err(|_| "Ya hay una consulta en ejecución en esta pestaña.".to_string())?;
+
+        // Se saca de la ranura mientras se usa: si algo se interrumpe a medias,
+        // una conexión en estado dudoso no vuelve a usarse.
+        let mut session = slot.conn.take();
+        if let Some(s) = session.as_mut()
+            && slot.last_used.elapsed() > PING_AFTER
+            && s.ping().await.is_err()
+        {
+            session = None;
+            if std::mem::take(&mut slot.stateful) {
+                return Err(LOST_SESSION.to_string());
+            }
+        }
+        let mut session = match session {
+            Some(s) => s,
+            None => Session::open(&connection.target).await?,
+        };
 
         let start = Instant::now();
-        let is_mutation = is_mutation_query(sql);
+        let outcome = session.run(sql).await;
+        let execution_time_ms = start.elapsed().as_millis() as u64;
+        slot.last_used = Instant::now();
 
-        match managed_pool {
-            ManagedPool::Sqlite(pool) => {
-                if is_mutation {
-                    let res = sqlx::query(sql)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-
-                    let duration = start.elapsed().as_millis() as u64;
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        execution_time_ms: duration,
-                        rows_affected: res.rows_affected(),
-                    });
+        match outcome {
+            Ok(mut set) => {
+                slot.stateful |= changes_session(sql);
+                slot.conn = Some(session);
+                if let ManagedPool::Postgres(pool) = &connection.pool {
+                    resolve_pg_type_names(pool, &mut set).await;
                 }
-
-                let rows = sqlx::query(sql)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                let duration = start.elapsed().as_millis() as u64;
-
-                if rows.is_empty() {
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        execution_time_ms: duration,
-                        rows_affected: 0,
-                    });
-                }
-
-                let first = &rows[0];
-                let columns: Vec<ColumnInfo> = first
-                    .columns()
-                    .iter()
-                    .map(|c| ColumnInfo {
-                        name: c.name().to_string(),
-                        data_type: c.type_info().name().to_string(),
-                    })
-                    .collect();
-
-                let mut result_rows = Vec::with_capacity(rows.len());
-                for row in &rows {
-                    let mut row_vals = Vec::with_capacity(columns.len());
-                    for (i, _) in columns.iter().enumerate() {
-                        let val = extract_sqlite_value(row, i);
-                        row_vals.push(val);
-                    }
-                    result_rows.push(row_vals);
-                }
-
-                let row_count = rows.len() as u64;
+                let rows_affected = if set.count > 0 {
+                    set.rows.len() as u64
+                } else {
+                    set.affected
+                };
                 Ok(QueryResult {
-                    columns,
-                    rows: result_rows,
-                    execution_time_ms: duration,
-                    rows_affected: row_count,
+                    columns: set.columns,
+                    rows: set.rows,
+                    execution_time_ms,
+                    rows_affected,
+                    notice: (set.count > 1).then(|| {
+                        format!(
+                            "Se devolvieron {} conjuntos de resultados; se muestra el primero.",
+                            set.count
+                        )
+                    }),
                 })
             }
-            ManagedPool::Postgres(pool) => {
-                if is_mutation {
-                    let res = sqlx::query(sql)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-
-                    let duration = start.elapsed().as_millis() as u64;
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        execution_time_ms: duration,
-                        rows_affected: res.rows_affected(),
-                    });
-                }
-
-                let rows = sqlx::query(sql)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                let duration = start.elapsed().as_millis() as u64;
-
-                if rows.is_empty() {
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        execution_time_ms: duration,
-                        rows_affected: 0,
-                    });
-                }
-
-                let first = &rows[0];
-                let columns: Vec<ColumnInfo> = first
-                    .columns()
-                    .iter()
-                    .map(|c| ColumnInfo {
-                        name: c.name().to_string(),
-                        data_type: c.type_info().name().to_string(),
-                    })
-                    .collect();
-
-                let mut result_rows = Vec::with_capacity(rows.len());
-                for row in &rows {
-                    let mut row_vals = Vec::with_capacity(columns.len());
-                    for (i, _) in columns.iter().enumerate() {
-                        let val = extract_pg_value(row, i);
-                        row_vals.push(val);
-                    }
-                    result_rows.push(row_vals);
-                }
-
-                let row_count = rows.len() as u64;
-                Ok(QueryResult {
-                    columns,
-                    rows: result_rows,
-                    execution_time_ms: duration,
-                    rows_affected: row_count,
+            Err(e) if is_connection_error(&e) => {
+                let lost_state = std::mem::take(&mut slot.stateful);
+                Err(if lost_state {
+                    format!("{} ({})", LOST_SESSION, e)
+                } else {
+                    format!(
+                        "Se perdió la conexión con el servidor: {}. Comprueba si la consulta llegó a aplicarse antes de repetirla.",
+                        e
+                    )
                 })
             }
-            ManagedPool::MySql(pool) => {
-                if is_mutation {
-                    let res = sqlx::query(sql)
-                        .execute(pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-
-                    let duration = start.elapsed().as_millis() as u64;
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        execution_time_ms: duration,
-                        rows_affected: res.rows_affected(),
-                    });
-                }
-
-                let rows = sqlx::query(sql)
-                    .fetch_all(pool)
-                    .await
-                    .map_err(|e| e.to_string())?;
-
-                let duration = start.elapsed().as_millis() as u64;
-
-                if rows.is_empty() {
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        execution_time_ms: duration,
-                        rows_affected: 0,
-                    });
-                }
-
-                let first = &rows[0];
-                let columns: Vec<ColumnInfo> = first
-                    .columns()
-                    .iter()
-                    .map(|c| ColumnInfo {
-                        name: c.name().to_string(),
-                        data_type: c.type_info().name().to_string(),
-                    })
-                    .collect();
-
-                let mut result_rows = Vec::with_capacity(rows.len());
-                for row in &rows {
-                    let mut row_vals = Vec::with_capacity(columns.len());
-                    for (i, _) in columns.iter().enumerate() {
-                        let val = extract_mysql_value(row, i);
-                        row_vals.push(val);
-                    }
-                    result_rows.push(row_vals);
-                }
-
-                let row_count = rows.len() as u64;
-                Ok(QueryResult {
-                    columns,
-                    rows: result_rows,
-                    execution_time_ms: duration,
-                    rows_affected: row_count,
-                })
+            Err(e) => {
+                slot.stateful |= changes_session(sql);
+                slot.conn = Some(session);
+                Err(e.to_string())
             }
         }
     }
@@ -692,293 +623,747 @@ impl DatabaseManager {
     }
 }
 
-fn urlencoding(input: &str) -> String {
-    url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
+const LOST_SESSION: &str = "Se perdió la conexión con el servidor. La transacción sin confirmar, las variables y el USE de esta pestaña se descartaron; la próxima ejecución abrirá una sesión nueva.";
+
+fn is_memory(config: &ConnectionConfig) -> bool {
+    matches!(config.file_path.as_deref(), None | Some(":memory:"))
 }
 
-fn is_mutation_query(sql: &str) -> bool {
-    let mut cleaned = sql.trim();
-    // Strip leading comments
-    loop {
-        if cleaned.starts_with("--") {
-            if let Some(pos) = cleaned.find('\n') {
-                cleaned = cleaned[pos + 1..].trim();
-                continue;
-            } else {
-                return false;
+fn connect_target(config: &ConnectionConfig) -> Result<ConnectTarget, String> {
+    // Opciones tipadas en lugar de una URL: así cualquier carácter vale en la
+    // contraseña, el usuario o la ruta.
+    let host = config.host.as_deref().unwrap_or("localhost");
+    let password = config.password.as_deref().unwrap_or("");
+    let database = config.database.as_deref().unwrap_or("").trim();
+
+    Ok(match config.driver {
+        DriverType::Sqlite => ConnectTarget::Sqlite(if is_memory(config) {
+            SqliteConnectOptions::from_str("sqlite::memory:").map_err(|e| e.to_string())?
+        } else {
+            let path = config.file_path.as_deref().unwrap_or_default();
+            let create = config.create_if_missing.unwrap_or(false);
+            if !create && !std::path::Path::new(path).is_file() {
+                return Err(format!("No existe el archivo SQLite: {}", path));
+            }
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(create)
+        }),
+        DriverType::Postgres => {
+            let ssl = config.ssl_mode.as_deref().unwrap_or("prefer");
+            ConnectTarget::Postgres(
+                PgConnectOptions::new_without_pgpass()
+                    .host(host)
+                    .port(config.port.unwrap_or(5432))
+                    .username(config.username.as_deref().unwrap_or("postgres"))
+                    .password(password)
+                    .database(if database.is_empty() {
+                        "postgres"
+                    } else {
+                        database
+                    })
+                    .ssl_mode(PgSslMode::from_str(ssl).map_err(|e| e.to_string())?),
+            )
+        }
+        DriverType::MySql => {
+            // Sin estos ajustes sqlx fija la sesión en UTC y altera sql_mode;
+            // aquí se respeta la configuración del servidor, como Workbench.
+            let mut opts = MySqlConnectOptions::new()
+                .host(host)
+                .port(config.port.unwrap_or(3306))
+                .username(config.username.as_deref().unwrap_or("root"))
+                .password(password)
+                .timezone(None::<String>)
+                .pipes_as_concat(false)
+                .no_engine_substitution(false);
+            if !database.is_empty() {
+                opts = opts.database(database);
+            }
+            ConnectTarget::MySql(opts)
+        }
+    })
+}
+
+/// Resultado de una ejecución: se conserva el primer conjunto de filas.
+#[derive(Default)]
+struct ResultSet {
+    columns: Vec<ColumnInfo>,
+    rows: Vec<Vec<Value>>,
+    affected: u64,
+    count: usize,
+    unnamed_types: Vec<(usize, u32)>,
+}
+
+fn column_info<C: Column>(columns: &[C]) -> Vec<ColumnInfo> {
+    columns
+        .iter()
+        .map(|c| ColumnInfo {
+            name: c.name().to_string(),
+            data_type: c.type_info().name().to_string(),
+        })
+        .collect()
+}
+
+/// Usa el protocolo de texto (`raw_sql`): admite las órdenes que MySQL no deja
+/// preparar y entrega cada valor tal como lo escribe el servidor.
+macro_rules! run_on {
+    ($conn:expr, $sql:expr, $extract:path, $on_columns:expr) => {{
+        let mut set = ResultSet::default();
+        {
+            let mut stream = sqlx::raw_sql($sql).fetch_many(&mut *$conn);
+            let mut open = false;
+            while let Some(item) = stream.try_next().await? {
+                match item {
+                    Either::Left(done) => {
+                        set.affected += done.rows_affected();
+                        open = false;
+                    }
+                    Either::Right(row) => {
+                        if !open {
+                            open = true;
+                            set.count += 1;
+                            if set.count == 1 {
+                                set.columns = column_info(row.columns());
+                                $on_columns(&row, &mut set);
+                            }
+                        }
+                        if set.count == 1 {
+                            set.rows
+                                .push((0..row.len()).map(|i| $extract(&row, i)).collect());
+                        }
+                    }
+                }
             }
         }
-        if cleaned.starts_with("/*") {
-            if let Some(pos) = cleaned.find("*/") {
-                cleaned = cleaned[pos + 2..].trim();
-                continue;
-            } else {
-                return false;
+        // Sin filas no llegan las columnas: se piden preparando la consulta.
+        if set.count == 0 && returns_rows($sql) {
+            if let Ok(statement) = (&mut *$conn).prepare($sql).await {
+                set.columns = column_info(statement.columns());
             }
         }
-        break;
+        set
+    }};
+}
+
+impl Session {
+    fn open(target: &ConnectTarget) -> BoxFuture<'_, Result<Self, String>> {
+        Box::pin(async move {
+            let opening = async {
+                Ok::<_, sqlx::Error>(match target {
+                    ConnectTarget::Postgres(opts) => {
+                        let mut conn = opts.connect().await?;
+                        // sqlx fija la sesión en UTC; se usa la zona horaria del equipo.
+                        set_local_time_zone(&mut conn).await;
+                        Session::Postgres(conn)
+                    }
+                    ConnectTarget::MySql(opts) => {
+                        let mut conn = opts.connect().await?;
+                        restore_server_sql_mode(&mut conn).await;
+                        Session::MySql(conn)
+                    }
+                    ConnectTarget::Sqlite(opts) => Session::Sqlite(opts.connect().await?),
+                })
+            };
+            tokio::time::timeout(CONNECT_TIMEOUT, opening)
+                .await
+                .map_err(|_| "El servidor no respondió a tiempo.".to_string())?
+                .map_err(|e| format!("No se pudo abrir la sesión: {}", e))
+        })
     }
 
-    let first_word = cleaned
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_uppercase();
+    fn ping(&mut self) -> BoxFuture<'_, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            let ping = async {
+                match self {
+                    Session::Postgres(c) => c.ping().await,
+                    Session::MySql(c) => c.ping().await,
+                    Session::Sqlite(c) => c.ping().await,
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), ping)
+                .await
+                .map_err(|_| sqlx::Error::PoolTimedOut)?
+        })
+    }
 
-    // Check if it's a DDL / DML mutation statement
-    let is_mutation_verb = matches!(
-        first_word.as_str(),
-        "INSERT"
+    /// Futuro en caja con `Send` explícito: evita el error de "Send is not
+    /// general enough" de los ejecutores de sqlx dentro de comandos de Tauri.
+    fn run<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<ResultSet, sqlx::Error>> {
+        Box::pin(async move {
+            Ok(match self {
+                Session::Postgres(conn) => {
+                    run_on!(
+                        conn,
+                        sql,
+                        extract_pg_value,
+                        |row: &PgRow, set: &mut ResultSet| {
+                            set.unnamed_types = row
+                                .columns()
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, c)| c.type_info().name() == "?")
+                                .filter_map(|(i, c)| c.type_info().oid().map(|oid| (i, oid.0)))
+                                .collect();
+                        }
+                    )
+                }
+                Session::MySql(conn) => {
+                    run_on!(
+                        conn,
+                        sql,
+                        extract_mysql_value,
+                        |_: &MySqlRow, _: &mut ResultSet| {}
+                    )
+                }
+                Session::Sqlite(conn) => {
+                    let mut set = run_on!(
+                        conn,
+                        sql,
+                        extract_sqlite_value,
+                        |row: &SqliteRow, set: &mut ResultSet| {
+                            // Las expresiones no tienen tipo declarado: se usa el del valor.
+                            for (i, column) in set.columns.iter_mut().enumerate() {
+                                if column.data_type == "NULL"
+                                    && let Ok(raw) = row.try_get_raw(i)
+                                {
+                                    column.data_type = raw.type_info().name().to_string();
+                                }
+                            }
+                        }
+                    );
+                    // SQLite conserva el contador del último cambio en las demás órdenes.
+                    if !matches!(
+                        first_word(sql).as_str(),
+                        "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "WITH"
+                    ) {
+                        set.affected = 0;
+                    }
+                    set
+                }
+            })
+        })
+    }
+}
+
+/// sqlx activa IGNORE_SPACE en el saludo y no se puede quitar desde las
+/// opciones; se vuelve al `sql_mode` configurado en el servidor.
+fn restore_server_sql_mode(conn: &mut MySqlConnection) -> BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let _ = conn
+            .execute(sqlx::raw_sql("SET SESSION sql_mode = @@GLOBAL.sql_mode"))
+            .await;
+    })
+}
+
+fn set_local_time_zone(conn: &mut PgConnection) -> BoxFuture<'_, ()> {
+    Box::pin(async move {
+        if let Ok(zone) = iana_time_zone::get_timezone() {
+            let sql = format!("SET TIME ZONE '{}'", zone.replace('\'', "''"));
+            let _ = conn.execute(sqlx::raw_sql(&sql)).await;
+        }
+    })
+}
+
+/// Pone nombre a los tipos propios (enums, extensiones) consultando por el pool,
+/// para no interferir con la transacción de la pestaña.
+fn resolve_pg_type_names<'a>(pool: &'a sqlx::PgPool, set: &'a mut ResultSet) -> BoxFuture<'a, ()> {
+    Box::pin(async move {
+        for (index, oid) in std::mem::take(&mut set.unnamed_types) {
+            let name: Result<String, _> =
+                sqlx::query_scalar("SELECT format_type($1::bigint::oid, NULL)")
+                    .bind(i64::from(oid))
+                    .fetch_one(pool)
+                    .await;
+            if let Ok(name) = name {
+                set.columns[index].data_type = name;
+            }
+        }
+    })
+}
+
+fn is_connection_error(e: &sqlx::Error) -> bool {
+    matches!(
+        e,
+        sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::Protocol(_)
+            | sqlx::Error::WorkerCrashed
+    )
+}
+
+/// Primera palabra de la sentencia en mayúsculas, sin comentarios iniciales.
+fn first_word(sql: &str) -> String {
+    let mut rest = sql.trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+    loop {
+        let after = if rest.starts_with("--") || rest.starts_with('#') {
+            rest.split_once('\n').map(|(_, tail)| tail)
+        } else if rest.starts_with("/*") && !rest.starts_with("/*!") {
+            rest.split_once("*/").map(|(_, tail)| tail)
+        } else {
+            break;
+        };
+        rest = after
+            .unwrap_or("")
+            .trim_start_matches(|c: char| c.is_whitespace() || c == '(');
+    }
+    rest.chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<String>()
+        .to_uppercase()
+}
+
+fn returns_rows(sql: &str) -> bool {
+    matches!(
+        first_word(sql).as_str(),
+        "SELECT" | "WITH" | "SHOW" | "TABLE" | "VALUES" | "PRAGMA" | "DESCRIBE" | "DESC"
+    )
+}
+
+/// Indica si la sentencia puede dejar estado en la sesión. Ante la duda, sí.
+fn changes_session(sql: &str) -> bool {
+    !matches!(
+        first_word(sql).as_str(),
+        "SELECT"
+            | "WITH"
+            | "SHOW"
+            | "TABLE"
+            | "VALUES"
+            | "DESCRIBE"
+            | "DESC"
+            | "EXPLAIN"
+            | "INSERT"
             | "UPDATE"
             | "DELETE"
-            | "CREATE"
-            | "DROP"
-            | "ALTER"
-            | "TRUNCATE"
-            | "RENAME"
-            | "SET"
-            | "USE"
-            | "GRANT"
-            | "REVOKE"
-            | "BEGIN"
-            | "COMMIT"
-            | "ROLLBACK"
-            | "START"
-            | "SAVEPOINT"
-            | "VACUUM"
             | "REPLACE"
-    );
-
-    if !is_mutation_verb {
-        return false;
-    }
-
-    // If it has RETURNING, it produces a result set (rows) like a query!
-    let lower = cleaned.to_lowercase();
-    let has_returning = lower.split_whitespace().any(|w| w == "returning");
-    if has_returning {
-        return false;
-    }
-
-    true
+            | "TRUNCATE"
+            | "ALTER"
+            | "DROP"
+    ) || sql.contains('@')
 }
 
-fn extract_sqlite_value(row: &sqlx::sqlite::SqliteRow, index: usize) -> serde_json::Value {
-    if let Ok(v) = row.try_get::<i64, _>(index) {
-        return serde_json::Value::Number(v.into());
+/// Entero como número solo si JavaScript puede representarlo sin perder
+/// dígitos; si no, como texto exacto (también conserva los ceros de ZEROFILL).
+fn integer_value(text: &str) -> Value {
+    const MAX_SAFE: i64 = 9_007_199_254_740_991;
+    match text.parse::<i64>() {
+        Ok(n) if n.abs_diff(0) <= MAX_SAFE as u64 && n.to_string() == text => n.into(),
+        _ => Value::String(text.to_string()),
     }
-    if let Ok(v) = row.try_get::<i32, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<f64, _>(index) {
-        if let Some(num) = serde_json::Number::from_f64(v) {
-            return serde_json::Value::Number(num);
-        }
-    }
-    if let Ok(v) = row.try_get::<bool, _>(index) {
-        return serde_json::Value::Bool(v);
-    }
-    if let Ok(dt) = row.try_get::<chrono::DateTime<chrono::Utc>, _>(index) {
-        return serde_json::Value::String(dt.to_rfc3339());
-    }
-    if let Ok(ndt) = row.try_get::<chrono::NaiveDateTime, _>(index) {
-        return serde_json::Value::String(ndt.to_string());
-    }
-    if let Ok(nd) = row.try_get::<chrono::NaiveDate, _>(index) {
-        return serde_json::Value::String(nd.to_string());
-    }
-    if let Ok(json_val) = row.try_get::<serde_json::Value, _>(index) {
-        return json_val;
-    }
-    if let Ok(v) = row.try_get::<String, _>(index) {
-        return serde_json::Value::String(v);
-    }
-    if let Ok(v) = row.try_get::<Vec<u8>, _>(index) {
-        if let Ok(s) = String::from_utf8(v.clone()) {
-            return serde_json::Value::String(s);
-        }
-        let hex_str: String = v.iter().map(|b| format!("{:02x}", b)).collect();
-        return serde_json::Value::String(format!("X'{}'", hex_str));
-    }
-    serde_json::Value::Null
 }
 
-fn extract_pg_value(row: &sqlx::postgres::PgRow, index: usize) -> serde_json::Value {
-    // 1. Integers
-    if let Ok(v) = row.try_get::<i64, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<i32, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<i16, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-
-    // 2. Floats
-    if let Ok(v) = row.try_get::<f64, _>(index) {
-        if let Some(num) = serde_json::Number::from_f64(v) {
-            return serde_json::Value::Number(num);
-        }
-    }
-    if let Ok(v) = row.try_get::<f32, _>(index) {
-        if let Some(num) = serde_json::Number::from_f64(v as f64) {
-            return serde_json::Value::Number(num);
-        }
-    }
-
-    // 3. Decimals (NUMERIC / DECIMAL)
-    if let Ok(d) = row.try_get::<rust_decimal::Decimal, _>(index) {
-        return serde_json::Value::String(d.to_string());
-    }
-
-    // 4. Booleans
-    if let Ok(v) = row.try_get::<bool, _>(index) {
-        return serde_json::Value::Bool(v);
-    }
-
-    // 5. UUID
-    if let Ok(u) = row.try_get::<uuid::Uuid, _>(index) {
-        return serde_json::Value::String(u.to_string());
-    }
-
-    // 6. Dates and Timestamps
-    if let Ok(dt) = row.try_get::<chrono::DateTime<chrono::Utc>, _>(index) {
-        return serde_json::Value::String(dt.to_rfc3339());
-    }
-    if let Ok(dt) = row.try_get::<chrono::DateTime<chrono::FixedOffset>, _>(index) {
-        return serde_json::Value::String(dt.to_rfc3339());
-    }
-    if let Ok(ndt) = row.try_get::<chrono::NaiveDateTime, _>(index) {
-        return serde_json::Value::String(ndt.to_string());
-    }
-    if let Ok(nd) = row.try_get::<chrono::NaiveDate, _>(index) {
-        return serde_json::Value::String(nd.to_string());
-    }
-    if let Ok(nt) = row.try_get::<chrono::NaiveTime, _>(index) {
-        return serde_json::Value::String(nt.to_string());
-    }
-
-    // 7. JSON / JSONB
-    if let Ok(json_val) = row.try_get::<serde_json::Value, _>(index) {
-        return json_val;
-    }
-
-    // 8. Strings
-    if let Ok(v) = row.try_get::<String, _>(index) {
-        return serde_json::Value::String(v);
-    }
-
-    // 9. Binary / BYTEA
-    if let Ok(v) = row.try_get::<Vec<u8>, _>(index) {
-        if let Ok(s) = String::from_utf8(v.clone()) {
-            return serde_json::Value::String(s);
-        }
-        let hex_str: String = v.iter().map(|b| format!("{:02x}", b)).collect();
-        return serde_json::Value::String(format!("\\x{}", hex_str));
-    }
-
-    // 10. Arrays
-    if let Ok(arr) = row.try_get::<Vec<String>, _>(index) {
-        return serde_json::json!(arr);
-    }
-    if let Ok(arr) = row.try_get::<Vec<i64>, _>(index) {
-        return serde_json::json!(arr);
-    }
-    if let Ok(arr) = row.try_get::<Vec<i32>, _>(index) {
-        return serde_json::json!(arr);
-    }
-    if let Ok(arr) = row.try_get::<Vec<f64>, _>(index) {
-        return serde_json::json!(arr);
-    }
-    if let Ok(arr) = row.try_get::<Vec<bool>, _>(index) {
-        return serde_json::json!(arr);
-    }
-
-    serde_json::Value::Null
+fn float_value(text: &str) -> Value {
+    text.parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+        .map(Value::Number)
+        .unwrap_or_else(|| Value::String(text.to_string()))
 }
 
-fn extract_mysql_value(row: &sqlx::mysql::MySqlRow, index: usize) -> serde_json::Value {
-    // 1. Integers
-    if let Ok(v) = row.try_get::<i64, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<u64, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<i32, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<u32, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<i16, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<u16, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<i8, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
-    if let Ok(v) = row.try_get::<u8, _>(index) {
-        return serde_json::Value::Number(v.into());
-    }
+fn hex(prefix: &str, bytes: &[u8], suffix: &str) -> Value {
+    let digits: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    Value::String(format!("{}{}{}", prefix, digits, suffix))
+}
 
-    // 2. Floats
-    if let Ok(v) = row.try_get::<f64, _>(index) {
-        if let Some(num) = serde_json::Number::from_f64(v) {
-            return serde_json::Value::Number(num);
+/// Binario: texto si es legible; si no, hexadecimal.
+fn binary_value(bytes: &[u8], prefix: &str, suffix: &str) -> Value {
+    match std::str::from_utf8(bytes) {
+        Ok(s)
+            if !s
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+        {
+            Value::String(s.to_string())
+        }
+        _ => hex(prefix, bytes, suffix),
+    }
+}
+
+/// Nunca se disfraza de NULL un valor que no se pudo leer.
+fn unreadable(e: impl std::fmt::Display) -> Value {
+    Value::String(format!("<valor no legible: {}>", e))
+}
+
+fn extract_sqlite_value(row: &SqliteRow, index: usize) -> Value {
+    let raw = match row.try_get_raw(index) {
+        Ok(raw) => raw,
+        Err(e) => return unreadable(e),
+    };
+    if raw.is_null() {
+        return Value::Null;
+    }
+    // SQLite guarda el tipo en cada valor, no en la columna.
+    let kind = raw.type_info().name().to_string();
+    let value = match kind.as_str() {
+        "INTEGER" => row
+            .try_get_unchecked::<i64, _>(index)
+            .map(|v| integer_value(&v.to_string())),
+        "REAL" => row
+            .try_get_unchecked::<f64, _>(index)
+            .map(|v| float_value(&v.to_string())),
+        "BLOB" => row
+            .try_get_unchecked::<&[u8], _>(index)
+            .map(|v| binary_value(v, "X'", "'")),
+        _ => row.try_get_unchecked::<String, _>(index).map(Value::String),
+    };
+    value.unwrap_or_else(unreadable)
+}
+
+fn extract_pg_value(row: &PgRow, index: usize) -> Value {
+    let raw = match row.try_get_raw(index) {
+        Ok(raw) => raw,
+        Err(e) => return unreadable(e),
+    };
+    if raw.is_null() {
+        return Value::Null;
+    }
+    let text = match raw.as_str() {
+        Ok(text) => text,
+        Err(e) => return unreadable(e),
+    };
+    match raw.type_info().name() {
+        "INT2" | "INT4" | "INT8" | "OID" => integer_value(text),
+        "FLOAT4" | "FLOAT8" => float_value(text),
+        "BOOL" => Value::Bool(text == "t"),
+        _ => Value::String(text.to_string()),
+    }
+}
+
+fn extract_mysql_value(row: &MySqlRow, index: usize) -> Value {
+    let bytes = match row.try_get_unchecked::<Option<&[u8]>, _>(index) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Value::Null,
+        Err(e) => return unreadable(e),
+    };
+    let kind = row.column(index).type_info().name();
+    match kind {
+        "BIT" => {
+            let number = bytes.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b));
+            return integer_value(&number.to_string());
+        }
+        "GEOMETRY" => return hex("0x", bytes, ""),
+        _ => {}
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return hex("0x", bytes, "");
+    };
+    match kind {
+        "FLOAT" | "DOUBLE" => float_value(text),
+        "BOOLEAN" | "YEAR" => integer_value(text),
+        _ if kind.contains("INT") => integer_value(text),
+        _ if kind.contains("BINARY") || kind.contains("BLOB") => binary_value(bytes, "0x", ""),
+        _ => Value::String(text.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn config(id: &str, driver: DriverType, file_path: Option<&str>) -> ConnectionConfig {
+        ConnectionConfig {
+            id: id.into(),
+            name: id.into(),
+            driver,
+            host: Some("127.0.0.1".into()),
+            port: None,
+            username: None,
+            password: None,
+            database: None,
+            file_path: file_path.map(Into::into),
+            ssl_mode: None,
+            create_if_missing: None,
         }
     }
-    if let Ok(v) = row.try_get::<f32, _>(index) {
-        if let Some(num) = serde_json::Number::from_f64(v as f64) {
-            return serde_json::Value::Number(num);
+
+    async fn run(m: &DatabaseManager, tab: &str, sql: &str) -> QueryResult {
+        m.execute_query("c", tab, sql)
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"))
+    }
+
+    async fn sqlite() -> DatabaseManager {
+        let m = DatabaseManager::new();
+        m.connect(config("c", DriverType::Sqlite, Some(":memory:")))
+            .await
+            .unwrap();
+        m
+    }
+
+    #[test]
+    fn los_enteros_grandes_conservan_sus_digitos() {
+        assert_eq!(integer_value("42"), json!(42));
+        assert_eq!(
+            integer_value("9007199254740991"),
+            json!(9007199254740991i64)
+        );
+        assert_eq!(integer_value("9007199254740993"), json!("9007199254740993"));
+        assert_eq!(
+            integer_value("18446744073709551615"),
+            json!("18446744073709551615")
+        );
+        assert_eq!(
+            integer_value("-9223372036854775808"),
+            json!("-9223372036854775808")
+        );
+        assert_eq!(integer_value("007"), json!("007"));
+    }
+
+    #[test]
+    fn clasifica_sentencias() {
+        assert_eq!(first_word("-- hola\n/* x */ (select 1)"), "SELECT");
+        assert!(changes_session("BEGIN"));
+        assert!(changes_session("SELECT 1 INTO @x"));
+        assert!(!changes_session("SELECT 1"));
+    }
+
+    #[tokio::test]
+    async fn sqlite_no_altera_los_valores() {
+        let m = sqlite().await;
+        run(&m, "t", "CREATE TABLE a(v TEXT, n INTEGER, b BLOB)").await;
+        run(&m, "t", "INSERT INTO a VALUES('1.50', 9007199254740993, x'00ff'), ('null', 1, NULL), ('2024-01-01 10:00:00', 2, 'hola')").await;
+        let r = run(&m, "t", "SELECT v, n, b FROM a").await;
+        assert_eq!(
+            r.rows,
+            vec![
+                vec![json!("1.50"), json!("9007199254740993"), json!("X'00ff'")],
+                vec![json!("null"), json!(1), Value::Null],
+                vec![json!("2024-01-01 10:00:00"), json!(2), json!("hola")],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn sin_filas_se_ven_las_columnas() {
+        let m = sqlite().await;
+        run(&m, "t", "CREATE TABLE a(x INTEGER, y TEXT)").await;
+        let r = run(&m, "t", "SELECT * FROM a").await;
+        let names: Vec<_> = r.columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["x", "y"]);
+        assert!(r.rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cada_pestana_tiene_su_sesion() {
+        let m = sqlite().await;
+        run(&m, "t1", "CREATE TEMP TABLE mia(x)").await;
+        run(&m, "t1", "SELECT * FROM mia").await;
+        assert!(
+            m.execute_query("c", "t2", "SELECT * FROM mia")
+                .await
+                .is_err()
+        );
+        m.close_session("t1").await;
+        assert!(
+            m.execute_query("c", "t1", "SELECT * FROM mia")
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_revierte_y_cerrar_la_pestana_tambien() {
+        let m = sqlite().await;
+        run(&m, "t", "CREATE TABLE a(x)").await;
+        run(&m, "t", "BEGIN").await;
+        assert_eq!(
+            run(&m, "t", "INSERT INTO a VALUES(1)").await.rows_affected,
+            1
+        );
+        run(&m, "t", "ROLLBACK").await;
+        run(&m, "t", "BEGIN").await;
+        run(&m, "t", "INSERT INTO a VALUES(2)").await;
+        m.close_session("t").await;
+        assert_eq!(
+            run(&m, "t", "SELECT COUNT(*) FROM a").await.rows[0][0],
+            json!(0)
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_crea_el_archivo_solo_si_se_pide() {
+        let path = std::env::temp_dir().join(format!("datasybil %20 #{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let m = DatabaseManager::new();
+        let mut cfg = config("c", DriverType::Sqlite, path.to_str());
+        assert!(m.connect(cfg.clone()).await.is_err());
+        assert!(!path.exists());
+        cfg.create_if_missing = Some(true);
+        m.connect(cfg).await.unwrap();
+        run(&m, "t", "CREATE TABLE a(x)").await;
+        assert!(path.exists());
+    }
+
+    /// Requiere un MySQL de pruebas: DATASYBIL_TEST_MYSQL="puerto,usuario,clave"
+    /// (la base `datasybil_test` se borra y se crea de nuevo).
+    #[tokio::test]
+    #[ignore]
+    async fn mysql_real() {
+        let settings = std::env::var("DATASYBIL_TEST_MYSQL").expect("DATASYBIL_TEST_MYSQL");
+        let parts: Vec<&str> = settings.split(',').collect();
+        let mut cfg = config("c", DriverType::MySql, None);
+        cfg.port = Some(parts[0].parse().unwrap());
+        cfg.username = Some(parts[1].into());
+        cfg.password = Some(parts[2].into());
+        let m = DatabaseManager::new();
+        m.connect(cfg).await.unwrap();
+
+        for sql in [
+            "DROP DATABASE IF EXISTS datasybil_test",
+            "CREATE DATABASE datasybil_test",
+            "USE datasybil_test",
+            "CREATE TABLE v(tel VARCHAR(30), cod VARCHAR(30), n VARCHAR(10), j JSON, big BIGINT, dec_g DECIMAL(40,2), t TIME, b BIT(8), y YEAR, e ENUM('a','b'), dt DATETIME, g POINT, tb TINYINT(1), f FLOAT, bin BINARY(2), u BIGINT UNSIGNED)",
+            "INSERT INTO v VALUES('12345678901234567890123','1.50','null','{\"a\": 1}',9007199254740993,12345678901234567890123456789012345678.12,'30:00:00',b'101',2026,'a','2026-12-17 10:00:00',ST_GeomFromText('POINT(1 2)'),1,1.1,x'00ff',18446744073709551615)",
+        ] {
+            run(&m, "t", sql).await;
         }
-    }
+        let mut row = run(&m, "t", "SELECT * FROM v").await.rows.remove(0);
+        let point = row.remove(11);
+        assert!(point.as_str().unwrap().starts_with("0x"));
+        assert_eq!(
+            row,
+            vec![
+                json!("12345678901234567890123"),
+                json!("1.50"),
+                json!("null"),
+                json!("{\"a\": 1}"),
+                json!("9007199254740993"),
+                json!("12345678901234567890123456789012345678.12"),
+                json!("30:00:00"),
+                json!(5),
+                json!(2026),
+                json!("a"),
+                json!("2026-12-17 10:00:00"),
+                json!(1),
+                json!(1.1),
+                json!("0x00ff"),
+                json!("18446744073709551615"),
+            ]
+        );
+        assert_eq!(
+            run(&m, "t", "SELECT * FROM v WHERE 1=0")
+                .await
+                .columns
+                .len(),
+            16
+        );
 
-    // 3. Decimals (DECIMAL / NUMERIC)
-    if let Ok(d) = row.try_get::<rust_decimal::Decimal, _>(index) {
-        return serde_json::Value::String(d.to_string());
-    }
+        // La sesión se conserva entre ejecuciones y no se mezcla con otra pestaña.
+        run(&m, "t", "SET @x = 5").await;
+        assert_eq!(run(&m, "t", "SELECT @x").await.rows[0][0], json!(5));
+        assert_eq!(run(&m, "otra", "SELECT @x").await.rows[0][0], Value::Null);
+        run(&m, "t", "START TRANSACTION").await;
+        assert_eq!(run(&m, "t", "DELETE FROM v").await.rows_affected, 1);
+        assert_eq!(
+            run(&m, "otra", "SELECT COUNT(*) FROM datasybil_test.v")
+                .await
+                .rows[0][0],
+            json!(1)
+        );
+        run(&m, "t", "ROLLBACK").await;
+        assert_eq!(
+            run(&m, "t", "SELECT COUNT(*) FROM v").await.rows[0][0],
+            json!(1)
+        );
 
-    // 4. Booleans
-    if let Ok(v) = row.try_get::<bool, _>(index) {
-        return serde_json::Value::Bool(v);
-    }
-
-    // 5. Dates and Timestamps
-    if let Ok(dt) = row.try_get::<chrono::DateTime<chrono::Utc>, _>(index) {
-        return serde_json::Value::String(dt.to_rfc3339());
-    }
-    if let Ok(v) = row.try_get::<chrono::NaiveDateTime, _>(index) {
-        return serde_json::Value::String(v.to_string());
-    }
-    if let Ok(v) = row.try_get::<chrono::NaiveDate, _>(index) {
-        return serde_json::Value::String(v.to_string());
-    }
-    if let Ok(v) = row.try_get::<chrono::NaiveTime, _>(index) {
-        return serde_json::Value::String(v.to_string());
-    }
-
-    // 6. JSON
-    if let Ok(json_val) = row.try_get::<serde_json::Value, _>(index) {
-        return json_val;
-    }
-
-    // 7. Strings
-    if let Ok(v) = row.try_get::<String, _>(index) {
-        return serde_json::Value::String(v);
-    }
-
-    // 8. Binary / BLOB
-    if let Ok(v) = row.try_get::<Vec<u8>, _>(index) {
-        if let Ok(s) = String::from_utf8(v.clone()) {
-            return serde_json::Value::String(s);
+        // Órdenes que MySQL no permite preparar.
+        for sql in [
+            "LOCK TABLES v READ",
+            "UNLOCK TABLES",
+            "CREATE PROCEDURE p() BEGIN SELECT 1 AS uno; SELECT 2 AS dos; END",
+            "CREATE TRIGGER tr BEFORE INSERT ON v FOR EACH ROW SET NEW.y = 2020",
+        ] {
+            run(&m, "t", sql).await;
         }
-        let hex_str: String = v.iter().map(|b| format!("{:02x}", b)).collect();
-        return serde_json::Value::String(format!("0x{}", hex_str));
+        let call = run(&m, "t", "CALL p()").await;
+        assert_eq!(call.rows, vec![vec![json!(1)]]);
+        assert!(call.notice.is_some());
+
+        // Misma zona horaria y sql_mode que el servidor.
+        let r = run(&m, "t", "SELECT @@session.time_zone = @@global.time_zone, @@session.sql_mode = @@global.sql_mode").await;
+        assert_eq!(r.rows[0], vec![json!(1), json!(1)]);
+
+        // Una consulta lenta no bloquea otra conexión aunque se abra una nueva.
+        let m = Arc::new(m);
+        let slow = {
+            let m = m.clone();
+            tokio::spawn(async move { m.execute_query("c", "lenta", "SELECT SLEEP(3)").await })
+        };
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let begin = Instant::now();
+        assert!(
+            m.execute_query("c", "lenta", "SELECT 1")
+                .await
+                .unwrap_err()
+                .contains("ejecución")
+        );
+        m.connect(config("otra", DriverType::Sqlite, Some(":memory:")))
+            .await
+            .unwrap();
+        run(&m, "t", "SELECT 1").await;
+        assert!(begin.elapsed() < Duration::from_secs(1));
+        slow.await.unwrap().unwrap();
+
+        // Si el servidor corta la sesión con una transacción abierta, se avisa.
+        run(&m, "t", "BEGIN").await;
+        let id = run(&m, "t", "SELECT CONNECTION_ID()").await.rows[0][0].to_string();
+        run(&m, "otra", &format!("KILL {id}")).await;
+        let error = m.execute_query("c", "t", "SELECT 1").await.unwrap_err();
+        assert!(error.contains("se descartaron"), "{error}");
+        run(&m, "t", "SELECT 1").await;
+
+        run(&m, "t", "DROP DATABASE datasybil_test").await;
     }
 
-    serde_json::Value::Null
+    /// Requiere un PostgreSQL de pruebas: DATASYBIL_TEST_PG="puerto,usuario,clave".
+    /// Solo usa tablas temporales y un tipo en `pg_temp`.
+    #[tokio::test]
+    #[ignore]
+    async fn postgres_real() {
+        let settings = std::env::var("DATASYBIL_TEST_PG").expect("DATASYBIL_TEST_PG");
+        let parts: Vec<&str> = settings.split(',').collect();
+        let mut cfg = config("c", DriverType::Postgres, None);
+        cfg.port = Some(parts[0].parse().unwrap());
+        cfg.username = Some(parts[1].into());
+        cfg.password = Some(parts[2].into());
+        let m = DatabaseManager::new();
+        m.connect(cfg).await.unwrap();
+
+        run(&m, "t", "CREATE TYPE pg_temp.color AS ENUM ('rojo')").await;
+        let r = run(&m, "t", "SELECT 'rojo'::pg_temp.color, 123456789012345678901234567890123.45::numeric, 9007199254740993::int8, true, ARRAY[1,2], '10.0.0.1'::inet, '1 day'::interval, '{\"a\": 1}'::jsonb, NULL::text, '\\x00ff'::bytea, 1.5::float8").await;
+        assert_eq!(
+            r.rows[0],
+            vec![
+                json!("rojo"),
+                json!("123456789012345678901234567890123.45"),
+                json!("9007199254740993"),
+                json!(true),
+                json!("{1,2}"),
+                json!("10.0.0.1"),
+                json!("1 day"),
+                json!("{\"a\": 1}"),
+                Value::Null,
+                json!("\\x00ff"),
+                json!(1.5),
+            ]
+        );
+        assert_ne!(r.columns[0].data_type, "?");
+
+        run(&m, "t", "CREATE TEMP TABLE a(x int)").await;
+        assert_eq!(run(&m, "t", "SELECT * FROM a").await.columns.len(), 1);
+        run(&m, "t", "BEGIN").await;
+        assert_eq!(
+            run(&m, "t", "INSERT INTO a VALUES (1),(2)")
+                .await
+                .rows_affected,
+            2
+        );
+        run(&m, "t", "ROLLBACK").await;
+        assert_eq!(
+            run(&m, "t", "SELECT count(*) FROM a").await.rows[0][0],
+            json!(0)
+        );
+        assert_ne!(run(&m, "t", "SHOW TimeZone").await.rows[0][0], json!("UTC"));
+        m.get_schema_metadata("c").await.unwrap();
+    }
 }

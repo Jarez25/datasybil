@@ -20,6 +20,9 @@ pub struct ConnectionConfig {
     pub database: Option<String>,
     pub file_path: Option<String>, // For SQLite
     pub ssl_mode: Option<String>,
+    /// Solo al crear la conexión SQLite; no se guarda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_if_missing: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,6 +66,8 @@ pub struct QueryResult {
     pub rows: Vec<Vec<serde_json::Value>>,
     pub execution_time_ms: u64,
     pub rows_affected: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
