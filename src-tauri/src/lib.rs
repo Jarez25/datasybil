@@ -1,15 +1,23 @@
+pub mod backup;
 pub mod db;
 pub mod edit;
 pub mod export;
 pub mod history;
 pub mod models;
+pub mod sql_split;
 pub mod storage;
+pub mod structure;
 
+use backup::{ExportOptions, ExportSummary, ImportSummary, Progress, SqlFileInfo};
 use db::DatabaseManager;
 use edit::{ApplyResult, Change, EditColumn, EditSource};
 use history::HistoryEntry;
 use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult};
 use serde_json::Value;
+use std::path::Path;
+use std::sync::Arc;
+use structure::TableStructure;
+use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
@@ -137,6 +145,81 @@ async fn clear_history(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn pick_backup_path(default_filename: String) -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Guardar respaldo como...")
+        .set_file_name(default_filename)
+        .add_filter("Archivo SQL (*.sql)", &["sql"])
+        .save_file()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn pick_sql_file() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Elegir archivo .sql")
+        .add_filter("Archivo SQL (*.sql)", &["sql"])
+        .add_filter("Todos los archivos (*.*)", &["*"])
+        .pick_file()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn inspect_sql(path: String, driver: DriverType) -> Result<SqlFileInfo, String> {
+    backup::inspect_sql(Path::new(&path), driver).await
+}
+
+fn progress_to(channel: Channel<Progress>) -> backup::OnProgress {
+    Arc::new(move |progress| {
+        let _ = channel.send(progress);
+    })
+}
+
+#[tauri::command]
+async fn export_backup(
+    id: String,
+    session_id: String,
+    schema: String,
+    path: String,
+    options: ExportOptions,
+    on_progress: Channel<Progress>,
+    manager: State<'_, DatabaseManager>,
+) -> Result<ExportSummary, String> {
+    manager
+        .export_backup(&id, &session_id, &schema, Path::new(&path), options, progress_to(on_progress))
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn import_sql(
+    id: String,
+    session_id: String,
+    schema: String,
+    path: String,
+    allow_other_databases: bool,
+    on_progress: Channel<Progress>,
+    manager: State<'_, DatabaseManager>,
+) -> Result<ImportSummary, String> {
+    manager
+        .import_sql(&id, &session_id, &schema, Path::new(&path), allow_other_databases, progress_to(on_progress))
+        .await
+}
+
+#[tauri::command]
+async fn table_structure(
+    id: String,
+    session_id: String,
+    schema: String,
+    table: String,
+    manager: State<'_, DatabaseManager>,
+) -> Result<TableStructure, String> {
+    manager.table_structure(&id, &session_id, &schema, &table).await
+}
+
+#[tauri::command]
 async fn close_session(
     session_id: String,
     manager: State<'_, DatabaseManager>,
@@ -254,6 +337,12 @@ pub fn run() {
             get_history,
             add_history,
             clear_history,
+            pick_backup_path,
+            pick_sql_file,
+            inspect_sql,
+            export_backup,
+            import_sql,
+            table_structure,
             validate_sql,
             create_demo_sqlite,
             export_query_result

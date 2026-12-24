@@ -19,6 +19,8 @@ import { SqlEditor } from './components/SqlEditor';
 import { ResultsGrid } from './components/ResultsGrid';
 import { HistoryPanel } from './components/HistoryPanel';
 import { EditReview } from './components/EditReview';
+import { BackupDialog } from './components/BackupDialog';
+import { StructureView } from './components/StructureView';
 import {
   Play,
   Plus,
@@ -68,6 +70,10 @@ export function App() {
     error: string | null;
     isApplying: boolean;
   } | null>(null);
+
+  const [backup, setBackup] = useState<{ mode: 'export' | 'import'; schema: string; connectionId: string } | null>(null);
+  const [structure, setStructure] = useState<{ schema: string; table: string; connectionId: string } | null>(null);
+  const backupConnection = connections.find((c) => c.id === backup?.connectionId);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
   // La conexión pertenece a la pestaña: lo que muestra la cabecera es siempre
@@ -647,6 +653,8 @@ export function App() {
         onDeleteConnection={handleDeleteConnection}
         onSelectTableForQuery={handleSelectTableForQuery}
         onSelectFormula={handleSelectFormula}
+        onShowStructure={(table, schema, connectionId) => setStructure({ schema, table: table.name, connectionId })}
+        onBackup={(mode, schema, connectionId) => setBackup({ mode, schema, connectionId })}
         isDemoLoading={isDemoLoading}
         connectingIds={connectingIds}
       />
@@ -1027,6 +1035,18 @@ export function App() {
           onClose={() => setReview(null)}
         />
       )}
+
+      {backup && backupConnection && (
+        <BackupDialog
+          mode={backup.mode}
+          connection={backupConnection}
+          schema={backup.schema}
+          onImported={() => handleRefreshMetadata(backup.connectionId)}
+          onClose={() => setBackup(null)}
+        />
+      )}
+
+      {structure && <StructureView {...structure} onClose={() => setStructure(null)} />}
 
       {/* New Connection Modal */}
       <NewConnectionModal

@@ -20,6 +20,9 @@ import {
   HelpCircle,
   Trash2,
   Loader2,
+  Download,
+  Upload,
+  ListTree,
 } from 'lucide-react';
 
 export type FormulaType = 'select' | 'count' | 'latest' | 'describe' | 'insert';
@@ -40,6 +43,8 @@ interface Props {
     schemaName: string | undefined,
     connectionId: string
   ) => void;
+  onShowStructure: (table: TableMetadata, schemaName: string, connectionId: string) => void;
+  onBackup: (mode: 'export' | 'import', schemaName: string, connectionId: string) => void;
   isDemoLoading: boolean;
   connectingIds?: Record<string, boolean>;
 }
@@ -55,6 +60,8 @@ export const Sidebar: React.FC<Props> = ({
   onDeleteConnection,
   onSelectTableForQuery,
   onSelectFormula,
+  onShowStructure,
+  onBackup,
   isDemoLoading,
   connectingIds = {},
 }) => {
@@ -126,7 +133,7 @@ export const Sidebar: React.FC<Props> = ({
           const isConnecting = !!connectingIds[conn.id];
 
           return (
-            <div key={conn.id} className="rounded-md overflow-hidden">
+            <div key={conn.id} className="rounded-md">
               {/* Connection Root Node */}
               <div
                 onClick={(e) => toggleConnection(conn.id, e)}
@@ -225,7 +232,7 @@ export const Sidebar: React.FC<Props> = ({
                           {/* Schema Node */}
                           <div
                             onClick={(e) => toggleSchema(schemaKey, e)}
-                            className="flex items-center justify-between px-2 py-1 rounded hover:bg-zinc-900 cursor-pointer text-zinc-400 hover:text-zinc-200"
+                            className="flex items-center justify-between px-2 py-1 rounded hover:bg-zinc-900 cursor-pointer text-zinc-400 hover:text-zinc-200 group"
                           >
                             <div className="flex items-center gap-1.5 truncate">
                               {isSchemaExpanded ? (
@@ -236,9 +243,35 @@ export const Sidebar: React.FC<Props> = ({
                               <Database className="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
                               <span className="truncate font-medium text-zinc-200">{schema.name}</span>
                             </div>
-                            <span className="text-[10px] text-zinc-500 bg-zinc-900 px-1 rounded">
-                              {schema.tables.length} tablas
-                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {conn.driver !== 'postgres' && (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onBackup('export', schema.name, conn.id);
+                                  }}
+                                  title="Exportar respaldo (.sql)"
+                                  aria-label={`Exportar ${schema.name}`}
+                                  className="p-0.5 hover:text-emerald-400 transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onBackup('import', schema.name, conn.id);
+                                }}
+                                title="Importar archivo .sql"
+                                aria-label={`Importar en ${schema.name}`}
+                                className="p-0.5 hover:text-amber-400 transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Upload className="w-3.5 h-3.5" />
+                              </button>
+                              <span className="text-[10px] text-zinc-500 bg-zinc-900 px-1 rounded">
+                                {schema.tables.length} tablas
+                              </span>
+                            </div>
                           </div>
 
                           {/* Tables */}
@@ -360,6 +393,16 @@ export const Sidebar: React.FC<Props> = ({
                                           >
                                             <HelpCircle className="w-3.5 h-3.5 text-purple-400" />
                                             <span>Estructura (DESCRIBE)</span>
+                                          </button>
+                                          <button
+                                            onClick={() => {
+                                              onShowStructure(table, schema.name, conn.id);
+                                              setOpenMenuTableKey(null);
+                                            }}
+                                            className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
+                                          >
+                                            <ListTree className="w-3.5 h-3.5 text-teal-400" />
+                                            <span>Índices, llaves y SQL</span>
                                           </button>
                                           <button
                                             onClick={() => {

@@ -589,6 +589,20 @@ impl DatabaseManager {
         Ok(value)
     }
 
+    /// Trabajo largo en una sesión aparte, que se cierra al terminar. Se
+    /// cancela como cualquier consulta, con el mismo `session_id`.
+    pub(crate) async fn with_own_session<T: Send>(
+        &self,
+        id: &str,
+        session_id: &str,
+        work: impl for<'a> FnOnce(&'a mut Session, &'a AtomicBool) -> Work<'a, T> + Send,
+    ) -> Result<T, String> {
+        let connection = self.get(id).await?;
+        let result = connection.with_session(session_id, None, false, work).await;
+        connection.sessions.lock().await.remove(session_id);
+        result.map(|(value, _, _)| value)
+    }
+
     pub(crate) async fn driver(&self, id: &str) -> Result<DriverType, String> {
         Ok(self.get(id).await?.config.driver.clone())
     }
