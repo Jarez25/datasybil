@@ -18,8 +18,9 @@ use sqlx::{
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 pub enum ManagedPool {
     Postgres(sqlx::PgPool),
@@ -36,7 +37,7 @@ enum ConnectTarget {
     Sqlite(SqliteConnectOptions),
 }
 
-enum Session {
+pub(crate) enum Session {
     Postgres(PgConnection),
     MySql(MySqlConnection),
     Sqlite(SqliteConnection),
@@ -46,17 +47,44 @@ enum Session {
 /// transacciones, `USE`, variables `@x` y tablas temporales.
 struct SessionSlot {
     conn: Option<Session>,
+    /// Identificador de la conexión en el servidor, para poder cancelar.
+    server_id: i64,
+    /// Cambia al abrir la sesión y con cada orden que altera su estado. Un
+    /// resultado solo se puede editar si sigue siendo la misma época: tras un
+    /// `USE` o una reconexión, el mismo nombre podría ser otra tabla.
+    epoch: u64,
     /// Se ejecutó algo que depende de la sesión (BEGIN, SET, USE...). Si la
     /// conexión se cae no se puede reabrir en silencio: se perdería ese estado.
     stateful: bool,
     last_used: Instant,
 }
 
+struct TabSession {
+    slot: Mutex<SessionSlot>,
+    /// Lo que se está ejecutando. Terminar espera a que acabe una cancelación
+    /// en curso, para que esta no alcance a la consulta siguiente.
+    running: Mutex<Option<Running>>,
+    /// Se pidió cancelar lo que está en curso.
+    cancelled: Arc<AtomicBool>,
+}
+
+struct Running {
+    /// `None` mientras se abre la conexión.
+    server_id: Option<i64>,
+    /// Abandona la espera cuando el servidor no puede cancelar.
+    abort: Arc<Notify>,
+}
+
+fn next_epoch() -> u64 {
+    static EPOCH: AtomicU64 = AtomicU64::new(1);
+    EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
 struct ManagedConnection {
     config: ConnectionConfig,
     pool: ManagedPool,
     target: ConnectTarget,
-    sessions: Mutex<HashMap<String, Arc<Mutex<SessionSlot>>>>,
+    sessions: Mutex<HashMap<String, Arc<TabSession>>>,
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -152,8 +180,21 @@ impl DatabaseManager {
     pub async fn close_session(&self, session_id: &str) {
         let connections: Vec<_> = self.connections.read().await.values().cloned().collect();
         for connection in connections {
-            connection.sessions.lock().await.remove(session_id);
+            let tab = connection.sessions.lock().await.remove(session_id);
+            if let Some(tab) = tab {
+                connection.cancel(&tab).await;
+            }
         }
+    }
+
+    /// Cancela lo que ejecuta la pestaña. `false` si no había nada en curso.
+    pub async fn cancel_query(&self, id: &str, session_id: &str) -> Result<bool, String> {
+        let connection = self.get(id).await?;
+        let tab = connection.sessions.lock().await.get(session_id).cloned();
+        Ok(match tab {
+            Some(tab) => connection.cancel(&tab).await,
+            None => false,
+        })
     }
 
     pub async fn is_connected(&self, id: &str) -> bool {
@@ -506,87 +547,52 @@ impl DatabaseManager {
         sql: &str,
     ) -> Result<QueryResult, String> {
         let connection = self.get(id).await?;
-        let slot = connection
-            .sessions
-            .lock()
-            .await
-            .entry(session_id.to_string())
-            .or_insert_with(|| {
-                Arc::new(Mutex::new(SessionSlot {
-                    conn: None,
-                    stateful: false,
-                    last_used: Instant::now(),
-                }))
+        let statement = sql.to_string();
+        let (mut set, execution_time_ms, epoch) = connection
+            .with_session(session_id, None, changes_session(sql), |session, _| {
+                Box::pin(async move { session.run(&statement).await.map(Ok) })
             })
-            .clone();
-        let mut slot = slot
-            .try_lock()
-            .map_err(|_| "Ya hay una consulta en ejecución en esta pestaña.".to_string())?;
-
-        // Se saca de la ranura mientras se usa: si algo se interrumpe a medias,
-        // una conexión en estado dudoso no vuelve a usarse.
-        let mut session = slot.conn.take();
-        if let Some(s) = session.as_mut()
-            && slot.last_used.elapsed() > PING_AFTER
-            && s.ping().await.is_err()
-        {
-            session = None;
-            if std::mem::take(&mut slot.stateful) {
-                return Err(LOST_SESSION.to_string());
-            }
+            .await?;
+        if let ManagedPool::Postgres(pool) = &connection.pool {
+            resolve_pg_type_names(pool, &mut set).await;
         }
-        let mut session = match session {
-            Some(s) => s,
-            None => Session::open(&connection.target).await?,
+        let rows_affected = if set.count > 0 {
+            set.rows.len() as u64
+        } else {
+            set.affected
         };
+        Ok(QueryResult {
+            columns: set.columns,
+            rows: set.rows,
+            execution_time_ms,
+            rows_affected,
+            notice: (set.count > 1).then(|| {
+                format!(
+                    "Se devolvieron {} conjuntos de resultados; se muestra el primero.",
+                    set.count
+                )
+            }),
+            epoch,
+        })
+    }
 
-        let start = Instant::now();
-        let outcome = session.run(sql).await;
-        let execution_time_ms = start.elapsed().as_millis() as u64;
-        slot.last_used = Instant::now();
+    /// Trabaja sobre un resultado ya mostrado, en la misma sesión que lo dio.
+    pub(crate) async fn with_result_session<T: Send>(
+        &self,
+        id: &str,
+        session_id: &str,
+        epoch: u64,
+        work: impl for<'a> FnOnce(&'a mut Session, &'a AtomicBool) -> Work<'a, T> + Send,
+    ) -> Result<T, String> {
+        let connection = self.get(id).await?;
+        let (value, _, _) = connection
+            .with_session(session_id, Some(epoch), false, work)
+            .await?;
+        Ok(value)
+    }
 
-        match outcome {
-            Ok(mut set) => {
-                slot.stateful |= changes_session(sql);
-                slot.conn = Some(session);
-                if let ManagedPool::Postgres(pool) = &connection.pool {
-                    resolve_pg_type_names(pool, &mut set).await;
-                }
-                let rows_affected = if set.count > 0 {
-                    set.rows.len() as u64
-                } else {
-                    set.affected
-                };
-                Ok(QueryResult {
-                    columns: set.columns,
-                    rows: set.rows,
-                    execution_time_ms,
-                    rows_affected,
-                    notice: (set.count > 1).then(|| {
-                        format!(
-                            "Se devolvieron {} conjuntos de resultados; se muestra el primero.",
-                            set.count
-                        )
-                    }),
-                })
-            }
-            Err(e) if is_connection_error(&e) => {
-                let lost_state = std::mem::take(&mut slot.stateful);
-                Err(if lost_state {
-                    format!("{} ({})", LOST_SESSION, e)
-                } else {
-                    format!(
-                        "Se perdió la conexión con el servidor: {}. Comprueba si la consulta llegó a aplicarse antes de repetirla.",
-                        e
-                    )
-                })
-            }
-            Err(e) => {
-                slot.stateful |= changes_session(sql);
-                slot.conn = Some(session);
-                Err(e.to_string())
-            }
-        }
+    pub(crate) async fn driver(&self, id: &str) -> Result<DriverType, String> {
+        Ok(self.get(id).await?.config.driver.clone())
     }
 
     pub fn validate_sql(&self, sql: &str, driver: &DriverType) -> SqlValidationResult {
@@ -625,6 +631,202 @@ impl DatabaseManager {
     }
 }
 
+/// Trabajo dentro de una sesión: el error interno es un rechazo nuestro (la
+/// sesión queda sana); el externo viene del motor.
+pub(crate) type Work<'a, T> = BoxFuture<'a, Result<Result<T, String>, sqlx::Error>>;
+
+enum Step<T> {
+    /// No se llegó a ejecutar nada.
+    NotStarted(String),
+    Finished(Session, Result<Result<T, String>, sqlx::Error>, u64),
+}
+
+impl ManagedConnection {
+    async fn with_session<T: Send>(
+        &self,
+        session_id: &str,
+        expected_epoch: Option<u64>,
+        changes_state: bool,
+        work: impl for<'a> FnOnce(&'a mut Session, &'a AtomicBool) -> Work<'a, T> + Send,
+    ) -> Result<(T, u64, u64), String> {
+        let tab = self
+            .sessions
+            .lock()
+            .await
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                Arc::new(TabSession {
+                    slot: Mutex::new(SessionSlot {
+                        conn: None,
+                        server_id: 0,
+                        epoch: 0,
+                        stateful: false,
+                        last_used: Instant::now(),
+                    }),
+                    running: Mutex::new(None),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                })
+            })
+            .clone();
+        let mut slot = tab
+            .slot
+            .try_lock()
+            .map_err(|_| "Ya hay una consulta en ejecución en esta pestaña.".to_string())?;
+        if expected_epoch.is_some_and(|epoch| slot.conn.is_none() || slot.epoch != epoch) {
+            return Err(STALE_RESULT.to_string());
+        }
+
+        let abort = Arc::new(Notify::new());
+        tab.cancelled.store(false, Ordering::SeqCst);
+        *tab.running.lock().await = Some(Running {
+            server_id: None,
+            abort: abort.clone(),
+        });
+
+        // Se saca de la ranura mientras se usa: si algo se interrumpe a medias,
+        // una conexión en estado dudoso no vuelve a usarse.
+        let step = {
+            let slot = &mut *slot;
+            let tab = &*tab;
+            let attempt = async move {
+                let mut session = slot.conn.take();
+                if let Some(s) = session.as_mut()
+                    && slot.last_used.elapsed() > PING_AFTER
+                    && s.ping().await.is_err()
+                {
+                    session = None;
+                    if std::mem::take(&mut slot.stateful) {
+                        return Step::NotStarted(LOST_SESSION.to_string());
+                    }
+                    if expected_epoch.is_some() {
+                        return Step::NotStarted(STALE_RESULT.to_string());
+                    }
+                }
+                let mut session = match session {
+                    Some(s) => s,
+                    None => match Session::open(&self.target, &tab.cancelled).await {
+                        Ok((s, server_id)) => {
+                            slot.server_id = server_id;
+                            slot.epoch = next_epoch();
+                            s
+                        }
+                        Err(e) => return Step::NotStarted(e),
+                    },
+                };
+                if let Some(running) = tab.running.lock().await.as_mut() {
+                    running.server_id = Some(slot.server_id);
+                }
+                let start = Instant::now();
+                let outcome = work(&mut session, &tab.cancelled).await;
+                Step::Finished(session, outcome, start.elapsed().as_millis() as u64)
+            };
+            tokio::select! {
+                step = attempt => Some(step),
+                _ = abort.notified() => None,
+            }
+        };
+        *tab.running.lock().await = None;
+        slot.last_used = Instant::now();
+        let cancelled = tab.cancelled.load(Ordering::SeqCst);
+
+        let (session, outcome, elapsed) = match step {
+            None => {
+                slot.stateful = false;
+                return Err(ABORTED.to_string());
+            }
+            Some(Step::NotStarted(e)) => return Err(e),
+            Some(Step::Finished(session, outcome, elapsed)) => (session, outcome, elapsed),
+        };
+        if let Err(e) = &outcome
+            && is_connection_error(e)
+        {
+            return Err(if std::mem::take(&mut slot.stateful) {
+                format!("{} ({})", LOST_SESSION, e)
+            } else {
+                format!(
+                    "Se perdió la conexión con el servidor: {}. Comprueba si la consulta llegó a aplicarse antes de repetirla.",
+                    e
+                )
+            });
+        }
+
+        slot.conn = Some(session);
+        if changes_state {
+            slot.stateful = true;
+            slot.epoch = next_epoch();
+        }
+        match outcome {
+            Ok(Ok(value)) => Ok((value, elapsed, slot.epoch)),
+            Ok(Err(e)) => Err(e),
+            Err(_) if cancelled => Err(if slot.stateful {
+                format!("Consulta cancelada. {}", self.cancelled_in_transaction())
+            } else {
+                "Consulta cancelada.".to_string()
+            }),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn cancelled_in_transaction(&self) -> &'static str {
+        match self.target {
+            ConnectTarget::Postgres(_) => {
+                "Si tenías una transacción abierta, quedó anulada: ejecuta ROLLBACK."
+            }
+            ConnectTarget::MySql(_) => {
+                "Si tenías una transacción abierta, sigue abierta: confirma con COMMIT o revierte con ROLLBACK."
+            }
+            ConnectTarget::Sqlite(_) => {
+                "Si tenías una transacción abierta, SQLite pudo revertirla entera: compruébalo antes de seguir."
+            }
+        }
+    }
+
+    async fn cancel(&self, tab: &TabSession) -> bool {
+        let running = tab.running.lock().await;
+        let Some(running) = running.as_ref() else {
+            return false;
+        };
+        tab.cancelled.store(true, Ordering::SeqCst);
+        let Some(server_id) = running.server_id else {
+            running.abort.notify_one();
+            return true;
+        };
+        if !self.ask_server_to_cancel(server_id).await {
+            running.abort.notify_one();
+        }
+        true
+    }
+
+    /// La orden va por el pool: la conexión de la pestaña está ocupada.
+    fn ask_server_to_cancel(&self, server_id: i64) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let request = async {
+                match &self.pool {
+                    // SQLite se interrumpe solo al ver la marca `cancelled`.
+                    ManagedPool::Sqlite(_) => true,
+                    ManagedPool::Postgres(pool) => {
+                        sqlx::raw_sql(&format!("SELECT pg_cancel_backend({server_id})"))
+                            .execute(pool)
+                            .await
+                            .is_ok()
+                    }
+                    ManagedPool::MySql(pool) => {
+                        sqlx::raw_sql(&format!("KILL QUERY {server_id}"))
+                            .execute(pool)
+                            .await
+                            .is_ok()
+                    }
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), request)
+                .await
+                .unwrap_or(false)
+        })
+    }
+}
+
+const STALE_RESULT: &str = "La sesión cambió desde que se mostró este resultado. Vuelve a ejecutar la consulta para editarlo.";
+const ABORTED: &str = "Se dejó de esperar al servidor y se cerró la sesión de esta pestaña. Si la consulta modificaba datos, comprueba si llegó a aplicarse.";
 const LOST_SESSION: &str = "Se perdió la conexión con el servidor. La transacción sin confirmar, las variables y el USE de esta pestaña se descartaron; la próxima ejecución abrirá una sesión nueva.";
 
 fn is_memory(config: &ConnectionConfig) -> bool {
@@ -688,10 +890,10 @@ fn connect_target(config: &ConnectionConfig) -> Result<ConnectTarget, String> {
 
 /// Resultado de una ejecución: se conserva el primer conjunto de filas.
 #[derive(Default)]
-struct ResultSet {
-    columns: Vec<ColumnInfo>,
-    rows: Vec<Vec<Value>>,
-    affected: u64,
+pub(crate) struct ResultSet {
+    pub(crate) columns: Vec<ColumnInfo>,
+    pub(crate) rows: Vec<Vec<Value>>,
+    pub(crate) affected: u64,
     count: usize,
     unnamed_types: Vec<(usize, u32)>,
 }
@@ -748,7 +950,11 @@ macro_rules! run_on {
 }
 
 impl Session {
-    fn open(target: &ConnectTarget) -> BoxFuture<'_, Result<Self, String>> {
+    /// Devuelve también el identificador de la conexión en el servidor.
+    fn open<'a>(
+        target: &'a ConnectTarget,
+        cancelled: &'a Arc<AtomicBool>,
+    ) -> BoxFuture<'a, Result<(Self, i64), String>> {
         Box::pin(async move {
             let opening = async {
                 Ok::<_, sqlx::Error>(match target {
@@ -756,14 +962,28 @@ impl Session {
                         let mut conn = opts.connect().await?;
                         // sqlx fija la sesión en UTC; se usa la zona horaria del equipo.
                         set_local_time_zone(&mut conn).await;
-                        Session::Postgres(conn)
+                        let id: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                            .fetch_one(&mut conn)
+                            .await?;
+                        (Session::Postgres(conn), i64::from(id))
                     }
                     ConnectTarget::MySql(opts) => {
                         let mut conn = opts.connect().await?;
                         restore_server_sql_mode(&mut conn).await;
-                        Session::MySql(conn)
+                        let id: u64 =
+                            sqlx::query_scalar("SELECT CAST(CONNECTION_ID() AS UNSIGNED)")
+                                .fetch_one(&mut conn)
+                                .await?;
+                        (Session::MySql(conn), id as i64)
                     }
-                    ConnectTarget::Sqlite(opts) => Session::Sqlite(opts.connect().await?),
+                    ConnectTarget::Sqlite(opts) => {
+                        let mut conn = opts.connect().await?;
+                        let cancelled = cancelled.clone();
+                        conn.lock_handle()
+                            .await?
+                            .set_progress_handler(1000, move || !cancelled.load(Ordering::Relaxed));
+                        (Session::Sqlite(conn), 0)
+                    }
                 })
             };
             tokio::time::timeout(CONNECT_TIMEOUT, opening)
@@ -790,7 +1010,7 @@ impl Session {
 
     /// Futuro en caja con `Send` explícito: evita el error de "Send is not
     /// general enough" de los ejecutores de sqlx dentro de comandos de Tauri.
-    fn run<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<ResultSet, sqlx::Error>> {
+    pub(crate) fn run<'a>(&'a mut self, sql: &'a str) -> BoxFuture<'a, Result<ResultSet, sqlx::Error>> {
         Box::pin(async move {
             Ok(match self {
                 Session::Postgres(conn) => {

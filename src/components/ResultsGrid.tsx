@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { QueryResult } from '../types';
+import { EditColumn, PendingEdits, QueryResult } from '../types';
+import { countEdits, editedText, setCell, toggleDelete } from '../utils/edits';
 import {
   Download,
   Copy,
@@ -19,11 +20,39 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowUpDown,
+  Plus,
+  Trash2,
+  Undo2,
+  ListChecks,
 } from 'lucide-react';
 
 interface Props {
   result: QueryResult | null;
   tableName?: string;
+  /** Identifica la ejecución: al refrescar tras aplicar cambios no varía. */
+  resultKey?: number;
+  editing?: GridEditing;
+}
+
+export interface GridEditing {
+  columns?: EditColumn[];
+  pending: PendingEdits;
+  notice?: string | null;
+  disabled: boolean;
+  /** Averigua si se puede editar; si no, deja el motivo en `notice`. */
+  prepare: () => Promise<EditColumn[] | null>;
+  onChange: (pending: PendingEdits) => void;
+  onNotice: (notice: string | null) => void;
+  onReview: () => void;
+}
+
+interface EditingCell {
+  isNew: boolean;
+  row: number;
+  col: number;
+  text: string;
+  original: string | null;
+  touched: boolean;
 }
 
 interface SortConfig {
@@ -53,13 +82,18 @@ const parseJsonCell = (cell: unknown, type?: string): unknown => {
 };
 const OVERSCAN = 12;
 
-export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' }) => {
+export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set', resultKey, editing }) => {
   const [filterText, setFilterText] = useState('');
   const [selectedCell, setSelectedCell] = useState<{ row: number; col: number; val: unknown } | null>(null);
   const [sortConfig, setSortConfig] = useState<SortConfig | null>(null);
   const [copiedFormat, setCopiedFormat] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [editingCell, setEditingCell] = useState<EditingCell | null>(null);
+  // Fila elegida para eliminar: índice original o de fila nueva.
+  const [selectedRow, setSelectedRow] = useState<{ isNew: boolean; row: number } | null>(null);
+  const inspectorTimer = useRef<number | undefined>(undefined);
 
   // Virtualization state
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -87,7 +121,18 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
       scrollContainerRef.current.scrollTop = 0;
       setScrollTop(0);
     }
-  }, [result, filterText]);
+  }, [resultKey, filterText]);
+
+  // La celda y la fila elegidas son de un resultado concreto.
+  useEffect(() => {
+    window.clearTimeout(inspectorTimer.current);
+    setSelectedCell(null);
+    setSelectedRow(null);
+    setEditingCell(null);
+  }, [result]);
+
+  /** Posición original de cada fila, que no cambia al ordenar o filtrar. */
+  const originalIndex = useMemo(() => new Map(result?.rows.map((row, i) => [row, i])), [result]);
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     setScrollTop(e.currentTarget.scrollTop);
@@ -168,6 +213,98 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
       </div>
     );
   }
+
+  const pending = editing?.pending;
+  const changesCount = countEdits(pending);
+
+  const startEditing = async (isNew: boolean, row: number, col: number) => {
+    window.clearTimeout(inspectorTimer.current);
+    setInspectorOpen(false);
+    if (!editing || !pending || editing.disabled) return;
+    if (!isNew && pending.deletes.includes(row)) return;
+    const columns = editing.columns ?? (await editing.prepare());
+    if (!columns) return;
+    if (!columns[col]?.editable) {
+      editing.onNotice(`La columna «${result.columns[col].name}» no se puede editar aquí.`);
+      return;
+    }
+    editing.onNotice(null);
+    const cell = isNew ? null : result.rows[row][col];
+    const original = cell === null || cell === undefined ? null : cellText(cell);
+    const edited = isNew ? pending.inserts[row]?.[col] : pending.updates[row]?.[col];
+    setEditingCell({ isNew, row, col, original, text: (edited === undefined ? original : edited) ?? '', touched: false });
+  };
+
+  const finishEditing = (value?: string | null) => {
+    if (!editingCell || !editing || !pending) return;
+    const { original, text, touched, isNew } = editingCell;
+    // Abrir y cerrar sin escribir no cambia nada (un NULL no pasa a vacío).
+    if (value === null || touched) {
+      const next = value === null ? null : editedText(original, text);
+      editing.onChange(setCell(pending, editingCell, !isNew && next === original ? undefined : next));
+    }
+    setEditingCell(null);
+  };
+
+  const addRow = async () => {
+    if (!editing || !pending) return;
+    if (!(editing.columns ?? (await editing.prepare()))) return;
+    editing.onNotice(null);
+    editing.onChange({ ...pending, inserts: [...pending.inserts, {}] });
+    // Tras pintarse la fila nueva, que va al final.
+    window.setTimeout(() => {
+      const box = scrollContainerRef.current;
+      if (box) box.scrollTop = box.scrollHeight;
+    }, 50);
+  };
+
+  const deleteRow = async () => {
+    if (!editing || !pending || !selectedRow) return;
+    if (!(editing.columns ?? (await editing.prepare()))) return;
+    editing.onNotice(null);
+    editing.onChange(toggleDelete(pending, selectedRow.isNew, selectedRow.row));
+    if (selectedRow.isNew) setSelectedRow(null);
+  };
+
+  const cellEditor = () => {
+    if (!editingCell) return null;
+    const long = editingCell.text.length > 60 || editingCell.text.includes('\n');
+    return (
+      <div className="absolute left-0 top-0 z-20 flex items-start shadow-2xl">
+        <textarea
+          autoFocus
+          aria-label={`Editar ${result.columns[editingCell.col]?.name}`}
+          value={editingCell.text}
+          rows={long ? 6 : 1}
+          spellCheck={false}
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setEditingCell({ ...editingCell, text: e.target.value, touched: true })}
+          onBlur={() => finishEditing()}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditingCell(null);
+            else if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              finishEditing();
+            }
+          }}
+          title="Enter: aceptar · Mayús+Enter: nueva línea · Esc: cancelar"
+          className={`${long ? 'w-96' : 'w-56'} px-2.5 py-1 bg-zinc-950 text-zinc-100 border border-emerald-500 outline-none resize font-mono text-xs`}
+        />
+        {editing?.columns?.[editingCell.col]?.nullable && (
+          <button
+            // mousedown: antes de que el campo pierda el foco.
+            onMouseDown={(e) => {
+              e.preventDefault();
+              finishEditing(null);
+            }}
+            className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 border border-l-0 border-emerald-500 text-zinc-300 text-[11px]"
+          >
+            NULL
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const handleDownload = async (format: 'csv' | 'excel') => {
     if (!result) return;
@@ -394,6 +531,64 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
         </div>
       </div>
 
+      {/* Edición de filas */}
+      {editing && result.columns.length > 0 && (
+        <div className="min-h-8 px-3 py-1 bg-zinc-900/40 border-b border-zinc-800 flex items-center gap-2 text-xs shrink-0">
+          <button
+            onClick={addRow}
+            disabled={editing.disabled}
+            className="flex items-center gap-1 px-2 py-0.5 rounded text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          >
+            <Plus className="w-3.5 h-3.5 text-emerald-400" /> Fila
+          </button>
+          <button
+            onClick={deleteRow}
+            disabled={editing.disabled || !selectedRow}
+            className="flex items-center gap-1 px-2 py-0.5 rounded text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+            {selectedRow && !selectedRow.isNew && pending?.deletes.includes(selectedRow.row)
+              ? 'No eliminar'
+              : 'Eliminar fila'}
+          </button>
+          {editing.notice ? (
+            <span className="flex items-center gap-1.5 text-amber-300 min-w-0">
+              <span>{editing.notice}</span>
+              <button onClick={() => editing.onNotice(null)} aria-label="Cerrar aviso" className="hover:text-amber-100">
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ) : (
+            changesCount === 0 && <span className="text-zinc-500">Doble clic en una celda para editarla</span>
+          )}
+          {changesCount > 0 && (
+            <div className="ml-auto flex items-center gap-2 shrink-0">
+              <span className="text-amber-300">
+                {changesCount} {changesCount === 1 ? 'cambio' : 'cambios'} sin aplicar
+              </span>
+              <button
+                onClick={() => {
+                  setEditingCell(null);
+                  setSelectedRow(null);
+                  editing.onChange({ updates: {}, deletes: [], inserts: [] });
+                }}
+                disabled={editing.disabled}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-200 disabled:opacity-40"
+              >
+                <Undo2 className="w-3.5 h-3.5" /> Descartar
+              </button>
+              <button
+                onClick={editing.onReview}
+                disabled={editing.disabled}
+                className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-40"
+              >
+                <ListChecks className="w-3.5 h-3.5" /> Revisar y aplicar
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Grid Viewport with Virtual Scrolling */}
       <div
         ref={scrollContainerRef}
@@ -466,6 +661,9 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
                 {visibleRows.map((row, vIdx) => {
                   const rIdx = startIndex + vIdx;
                   const isEven = rIdx % 2 === 0;
+                  const oIdx = originalIndex.get(row) ?? -1;
+                  const edits = pending?.updates[oIdx];
+                  const isDeleted = pending?.deletes.includes(oIdx);
 
                   return (
                     <tr
@@ -473,7 +671,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
                       style={{ height: `${ROW_HEIGHT}px` }}
                       className={`hover:bg-zinc-900/60 transition group ${
                         isEven ? 'bg-zinc-950' : 'bg-zinc-950/40'
-                      }`}
+                      } ${isDeleted ? 'line-through opacity-50 !bg-rose-950/50' : ''}`}
                     >
                       {/* Row Number */}
                       <td className="px-3 text-center text-zinc-600 bg-zinc-950/80 border-r border-zinc-800/80 text-[11px] select-none whitespace-nowrap">
@@ -481,7 +679,11 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
                       </td>
 
                       {/* Cells */}
-                      {row.map((cell, cIdx) => {
+                      {row.map((original, cIdx) => {
+                        const isEdited = edits !== undefined && cIdx in edits;
+                        const cell = isEdited ? edits[cIdx] : original;
+                        const isEditing =
+                          editingCell && !editingCell.isNew && editingCell.row === oIdx && editingCell.col === cIdx;
                         const isNull = cell === null || cell === undefined;
                         const isSelected = selectedCell?.row === rIdx && selectedCell?.col === cIdx;
                         const isSortedColumn = sortConfig?.colIndex === cIdx;
@@ -489,15 +691,27 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
                         return (
                           <td
                             key={cIdx}
-                            onClick={() => setSelectedCell({ row: rIdx, col: cIdx, val: cell })}
-                            className={`px-3 border-r border-zinc-800/50 truncate max-w-xs transition cursor-pointer select-text ${
-                              isSelected
+                            onClick={() => {
+                              setSelectedCell({ row: rIdx, col: cIdx, val: cell });
+                              setSelectedRow({ isNew: false, row: oIdx });
+                              // Con espera: el panel taparía la celda antes del doble clic.
+                              window.clearTimeout(inspectorTimer.current);
+                              if (!isEditing) inspectorTimer.current = window.setTimeout(() => setInspectorOpen(true), 300);
+                            }}
+                            onDoubleClick={() => !isEditing && startEditing(false, oIdx, cIdx)}
+                            className={`px-3 border-r border-zinc-800/50 max-w-xs transition cursor-pointer select-text ${
+                              isEditing ? 'relative' : 'truncate'
+                            } ${
+                              isEdited
+                                ? 'bg-amber-900/40'
+                                : isSelected
                                 ? 'bg-emerald-950/60 outline outline-1 outline-emerald-500'
                                 : isSortedColumn
                                 ? 'bg-zinc-900/40 hover:bg-zinc-800/40'
                                 : 'hover:bg-zinc-800/40'
                             }`}
                           >
+                            {isEditing && cellEditor()}
                             {isNull ? (
                               <span className="text-zinc-600 italic font-sans text-[11px]">NULL</span>
                             ) : typeof cell === 'boolean' ? (
@@ -523,12 +737,47 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
                 )}
               </>
             )}
+
+            {pending?.inserts.map((values, nIdx) => (
+              <tr key={`nueva-${nIdx}`} style={{ height: `${ROW_HEIGHT}px` }} className="bg-emerald-950/40">
+                <td
+                  onClick={() => setSelectedRow({ isNew: true, row: nIdx })}
+                  className="px-3 text-center text-emerald-400 border-r border-zinc-800/80 select-none cursor-pointer"
+                >
+                  +
+                </td>
+                {result.columns.map((_, cIdx) => {
+                  const isEditing =
+                    editingCell?.isNew && editingCell.row === nIdx && editingCell.col === cIdx;
+                  const value = values[cIdx];
+                  return (
+                    <td
+                      key={cIdx}
+                      onClick={() => setSelectedRow({ isNew: true, row: nIdx })}
+                      onDoubleClick={() => !isEditing && startEditing(true, nIdx, cIdx)}
+                      className={`px-3 border-r border-zinc-800/50 max-w-xs cursor-pointer ${
+                        isEditing ? 'relative' : 'truncate'
+                      }`}
+                    >
+                      {isEditing && cellEditor()}
+                      {value === undefined || value === null ? (
+                        <span className="text-zinc-600 italic font-sans text-[11px]">
+                          {value === null ? 'NULL' : 'por defecto'}
+                        </span>
+                      ) : (
+                        <span className="text-zinc-200">{value}</span>
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
           </tbody>
         </table>
       </div>
 
       {/* Cell Value Inspector Drawer (DataGrip style value viewer) */}
-      {selectedCell && (
+      {selectedCell && inspectorOpen && (
         <div className="absolute right-0 bottom-0 top-10 w-96 bg-zinc-900/95 backdrop-blur-md border-l border-zinc-700 shadow-2xl flex flex-col z-20 animate-in slide-in-from-right duration-200">
           <div className="flex items-center justify-between px-4 py-2.5 border-b border-zinc-800">
             <div className="flex items-center gap-2 text-xs font-semibold text-zinc-300">
@@ -536,7 +785,7 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set' 
               <span>Inspector de Celda ({result.columns[selectedCell.col]?.name})</span>
             </div>
             <button
-              onClick={() => setSelectedCell(null)}
+              onClick={() => setInspectorOpen(false)}
               className="text-zinc-400 hover:text-zinc-200 p-0.5 rounded hover:bg-zinc-800"
             >
               <X className="w-4 h-4" />

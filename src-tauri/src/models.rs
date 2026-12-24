@@ -68,6 +68,9 @@ pub struct QueryResult {
     pub rows_affected: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// Estado de la sesión al terminar; se exige el mismo para editar.
+    #[serde(default)]
+    pub epoch: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

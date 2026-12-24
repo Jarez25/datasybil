@@ -35,12 +35,15 @@ Construido combinando la seguridad de memoria y rendimiento de **Rust** en el n�
 * **Ejecución selectiva con `Ctrl + Enter`:** Presiona `Ctrl + Enter` o pulsa **Ejecutar** para correr únicamente la consulta activa en el cursor, sin necesidad de seleccionarla manualmente.
 * **Ejecución de selección:** Si seleccionas un fragmento de código, se ejecuta únicamente el bloque seleccionado.
 * **Múltiples pestañas de consola:** Cada pestaña mantiene su propio script, resultados independientes y estado de ejecución.
+- **Cancelar Consultas:** detiene la consulta en el servidor sin perder la sesión de la pestaña.
+- **Historial:** guarda en tu equipo las últimas 1000 ejecuciones (el SQL, nunca los resultados). No guarda sentencias que contengan contraseñas de usuarios.
 
 ### 3. 📊 Cuadrícula de Datos Interactiva (Data Grid)
 * **Ordenamiento por columnas (Sorting):** Ordena cualquier columna de menor a mayor (`▲`) o mayor a menor (`▼`) con un clic. Distingue inteligentemente entre números (orden matemático) y textos (orden alfabético con `localeCompare`).
 * **Filtro y búsqueda en memoria:** Localiza registros instantáneamente filtrando en tiempo real en todas las columnas devueltas.
 * **Inspector de celdas:** Drawer lateral para ver y copiar campos JSON grandes, cadenas multilínea o valores binarios.
 * **Métricas de rendimiento:** Tiempo exacto de respuesta del motor en milisegundos (`ms`) y contador de filas devueltas.
+- **Edición con Vista Previa:** doble clic en una celda, filas nuevas y eliminación. Se revisa el SQL exacto y se aplican todos los cambios o ninguno. Requiere un `SELECT` de una sola tabla que incluya su clave primaria.
 
 ### 4. 💾 Exportación Nativa de Archivos ("Guardar como...")
 * **Diálogo nativo de Windows / Linux:** Integración con `rfd` para abrir el explorador de archivos del sistema y elegir la carpeta y nombre del archivo de destino.
@@ -219,7 +222,7 @@ Las contraseñas de las conexiones se guardan en el almacén seguro del sistema 
 - [ ] Soporte para túneles SSH nativos con autenticación por clave (`russh`).
 - [ ] Planes de consulta visuales interactivos (`EXPLAIN / EXPLAIN ANALYZE`).
 - [ ] Diagramas Entidad-Relación (ERD) generados en SVG y exportables a Mermaid.
-- [ ] Edición interactiva directa en la cuadrícula (*CRUD in-place*) con vista previa del script de mutación antes de confirmar (`COMMIT`).
+- [x] Edición interactiva directa en la cuadrícula (*CRUD in-place*) con vista previa del script de mutación antes de confirmar (`COMMIT`).
 - [ ] Comparador de esquemas (*Schema Diff*) con generación de migraciones DDL.
 - [ ] Formateador de código SQL con reglas personalizables.
 

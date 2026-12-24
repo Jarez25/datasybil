@@ -1,11 +1,24 @@
 import { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { ConnectionConfig, DatabaseMetadata, QueryResult, QueryTab, TableMetadata } from './types';
+import {
+  ConnectionConfig,
+  DatabaseMetadata,
+  EditChange,
+  EditColumn,
+  EditSource,
+  HistoryEntry,
+  QueryResult,
+  QueryTab,
+  TableMetadata,
+} from './types';
 import { extractStatements } from './utils/sqlParser';
+import { countEdits, noEdits, toChanges } from './utils/edits';
 import { Sidebar, FormulaType } from './components/Sidebar';
 import { NewConnectionModal } from './components/NewConnectionModal';
 import { SqlEditor } from './components/SqlEditor';
 import { ResultsGrid } from './components/ResultsGrid';
+import { HistoryPanel } from './components/HistoryPanel';
+import { EditReview } from './components/EditReview';
 import {
   Play,
   Plus,
@@ -18,6 +31,8 @@ import {
   Sparkles,
   Calculator,
   ChevronDown,
+  Square,
+  History as HistoryIcon,
 } from 'lucide-react';
 import './App.css';
 
@@ -43,14 +58,25 @@ export function App() {
     },
   ]);
   const [activeTabId, setActiveTabId] = useState<string>('tab-1');
-  const [bottomTab, setBottomTab] = useState<'results' | 'messages'>('results');
+  const [bottomTab, setBottomTab] = useState<'results' | 'messages' | 'history'>('results');
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const [review, setReview] = useState<{
+    tabId: string;
+    source: EditSource;
+    changes: EditChange[];
+    sql: string[];
+    error: string | null;
+    isApplying: boolean;
+  } | null>(null);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
   // La conexión pertenece a la pestaña: lo que muestra la cabecera es siempre
   // donde se ejecuta.
   const activeConnectionId = activeTab.connectionId;
-  // Pestañas ejecutando ahora (bloqueo inmediato, antes del siguiente render).
-  const runningTabs = useRef(new Set<string>());
+  // Pestañas ejecutando ahora y en qué conexión (bloqueo inmediato, antes del
+  // siguiente render).
+  const runningTabs = useRef(new Map<string, string>());
+  const cancelRequested = useRef(new Set<string>());
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
   const connectionsRef = useRef(connections);
@@ -69,7 +95,54 @@ export function App() {
   // Auto-load saved connections on first launch; fallback to demo if none saved
   useEffect(() => {
     loadInitialConnections();
+    invoke<HistoryEntry[]>('get_history')
+      .then((saved) => setHistory((prev) => [...prev, ...saved]))
+      .catch((err) => console.error('No se pudo leer el historial:', err));
   }, []);
+
+  const addToHistory = async (connectionId: string, sql: string, ok: boolean, summary: string) => {
+    const entry: HistoryEntry = {
+      at: Date.now(),
+      connection_id: connectionId,
+      connection_name: connectionsRef.current.find((c) => c.id === connectionId)?.name ?? connectionId,
+      sql: sql.trim(),
+      ok,
+      summary: summary.split('\n')[0].slice(0, 200),
+    };
+    try {
+      // `false`: lleva una contraseña o es enorme; no se conserva.
+      if (await invoke<boolean>('add_history', { entry })) {
+        setHistory((prev) => [entry, ...prev].slice(0, 1000));
+      }
+    } catch (err) {
+      console.error('No se pudo guardar el historial:', err);
+    }
+  };
+
+  /** Avisa y devuelve `true` si la pestaña tiene cambios que se perderían. */
+  const blockedByEdits = (tab: QueryTab | undefined): boolean => {
+    const count = countEdits(tab?.edits);
+    if (!tab || count === 0) return false;
+    updateTab(tab.id, {
+      editNotice: `Aplica o descarta antes ${count === 1 ? 'el cambio pendiente' : `los ${count} cambios pendientes`}.`,
+    });
+    setActiveTabId(tab.id);
+    setBottomTab('results');
+    return true;
+  };
+
+  /** Cancela lo que ejecuta la pestaña y no deja empezar la sentencia siguiente. */
+  const handleCancel = async (tabId: string) => {
+    cancelRequested.current.add(tabId);
+    // Entre dos sentencias no hay nada que cancelar: se reintenta por si la
+    // siguiente ya había salido.
+    while (runningTabs.current.has(tabId)) {
+      const id = runningTabs.current.get(tabId);
+      const sent = await invoke<boolean>('cancel_query', { id, sessionId: tabId }).catch(() => false);
+      if (sent) return;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  };
 
   const loadInitialConnections = async () => {
     try {
@@ -156,7 +229,7 @@ export function App() {
       );
 
       // Execute initial sample query
-      handleExecuteQuery(demoId, 'SELECT * FROM users LIMIT 50;');
+      handleExecuteQuery(demoId, 'SELECT * FROM users LIMIT 50;', activeTabId, false);
     } catch (err) {
       console.error('Failed to load demo SQLite database:', err);
     } finally {
@@ -222,6 +295,105 @@ export function App() {
     }
   };
 
+  /** Un resultado nuevo descarta la edición del anterior. */
+  const shownFields = (result: QueryResult, id: string, sessionId: string, sql: string): Partial<QueryTab> => ({
+    result,
+    resultKey: Date.now() + Math.random(),
+    resultSource: {
+      id,
+      session_id: sessionId,
+      epoch: result.epoch,
+      sql,
+      columns: result.columns.map((c) => c.name),
+    },
+    editColumns: undefined,
+    edits: undefined,
+    editNotice: null,
+  });
+
+  const prepareEdit = async (tab: QueryTab): Promise<EditColumn[] | null> => {
+    try {
+      const editColumns = await invoke<EditColumn[]>('prepare_edit', { source: tab.resultSource });
+      updateTab(tab.id, { editColumns });
+      return editColumns;
+    } catch (err) {
+      updateTab(tab.id, { editNotice: String(err) });
+      return null;
+    }
+  };
+
+  const handleReviewEdits = async (tab: QueryTab) => {
+    if (!tab.resultSource || !tab.edits || !tab.result) return;
+    const source = tab.resultSource;
+    const changes = toChanges(tab.edits, tab.result.rows);
+    try {
+      const sql = await invoke<string[]>('preview_edits', { source, changes });
+      updateTab(tab.id, { editNotice: null });
+      setReview({ tabId: tab.id, source, changes, sql, error: null, isApplying: false });
+    } catch (err) {
+      updateTab(tab.id, { editNotice: String(err) });
+    }
+  };
+
+  const handleApplyEdits = async () => {
+    if (!review || runningTabs.current.has(review.tabId)) return;
+    const { tabId, source, changes, sql } = review;
+    runningTabs.current.set(tabId, source.id);
+    cancelRequested.current.delete(tabId);
+    updateTab(tabId, { isExecuting: true });
+    setReview({ ...review, isApplying: true, error: null });
+    try {
+      const done = await invoke<{ applied: number; pending_commit: boolean }>('apply_edits', {
+        source,
+        changes,
+        reviewed: sql,
+      });
+      const summary =
+        `${done.applied} ${done.applied === 1 ? 'cambio aplicado' : 'cambios aplicados'}` +
+        (done.pending_commit ? ' en tu transacción abierta: falta COMMIT.' : '.');
+      updateTab(tabId, { edits: undefined, editNotice: summary, messages: [summary], error: null });
+      setReview(null);
+      addToHistory(source.id, sql.join('\n'), true, summary);
+      // Se relee para mostrar lo que quedó guardado de verdad.
+      try {
+        const result = await invoke<QueryResult>('execute_query', {
+          id: source.id,
+          sessionId: tabId,
+          sql: source.sql,
+        });
+        updateTab(tabId, { result, resultSource: { ...source, epoch: result.epoch } });
+      } catch (err) {
+        updateTab(tabId, { editNotice: `${summary} No se pudo refrescar el resultado: ${err}` });
+      }
+    } catch (err) {
+      setReview({ ...review, isApplying: false, error: String(err) });
+      addToHistory(source.id, sql.join('\n'), false, String(err));
+    } finally {
+      runningTabs.current.delete(tabId);
+      cancelRequested.current.delete(tabId);
+      updateTab(tabId, { isExecuting: false });
+    }
+  };
+
+  const openFromHistory = (entry: HistoryEntry) => {
+    const id = `tab-${Date.now()}`;
+    const exists = connections.some((c) => c.id === entry.connection_id);
+    setTabs((prev) => [
+      ...prev,
+      {
+        id,
+        title: 'Historial',
+        sql: entry.sql,
+        // Si esa conexión ya no existe, se elige a mano: no se supone otra.
+        connectionId: exists ? entry.connection_id : null,
+        result: null,
+        isExecuting: false,
+        error: null,
+      },
+    ]);
+    setActiveTabId(id);
+  };
+
   /**
    * Ejecuta `overrideSql` (o todo el script) en la sesión propia de la pestaña.
    * Un texto vacío significa que el cursor no está sobre ninguna consulta.
@@ -230,7 +402,8 @@ export function App() {
   const handleExecuteQuery = async (
     targetConnId?: string,
     overrideSql?: string,
-    tabId: string = activeTabId
+    tabId: string = activeTabId,
+    record = true
   ) => {
     const tab = tabsRef.current.find((t) => t.id === tabId);
     const connId = targetConnId ?? tab?.connectionId ?? null;
@@ -238,7 +411,7 @@ export function App() {
       showTabError(tabId, 'Por favor selecciona o crea una conexión antes de ejecutar.');
       return;
     }
-    if (runningTabs.current.has(tabId)) return;
+    if (runningTabs.current.has(tabId) || blockedByEdits(tab)) return;
 
     const conn = connectionsRef.current.find((c) => c.id === connId);
     const querySql = overrideSql ?? tab?.sql ?? '';
@@ -253,11 +426,14 @@ export function App() {
       return;
     }
 
-    runningTabs.current.add(tabId);
+    runningTabs.current.set(tabId, connId);
+    cancelRequested.current.delete(tabId);
     updateTab(tabId, { isExecuting: true, error: null, messages: [] });
 
     const messages: string[] = [];
     let shown: QueryResult | null = null;
+    let shownSql = '';
+    let summary = '';
     let error: string | null = null;
     try {
       const isActive: boolean = await invoke('is_connection_active', { id: connId });
@@ -273,21 +449,24 @@ export function App() {
         const label = statements.length > 1 ? `[${index + 1}/${statements.length}] ` : '';
         const preview = statement.sql.replace(/\s+/g, ' ').slice(0, 80);
         try {
+          if (cancelRequested.current.has(tabId)) throw 'Consulta cancelada.';
           const result = await invoke<QueryResult>('execute_query', {
             id: connId,
             sessionId: tabId,
             sql: statement.sql,
           });
-          messages.push(
-            `${label}${preview} → ${
-              result.columns.length > 0
-                ? `${result.rows.length} filas`
-                : `${result.rows_affected} filas afectadas`
-            } (${result.execution_time_ms} ms)`
-          );
+          summary = `${
+            result.columns.length > 0
+              ? `${result.rows.length} filas`
+              : `${result.rows_affected} filas afectadas`
+          } (${result.execution_time_ms} ms)`;
+          messages.push(`${label}${preview} → ${summary}`);
           if (result.notice) messages.push(`   ${result.notice}`);
           // Se muestra el último resultado con filas; si no hay, el último.
-          if (result.columns.length > 0 || !shown || shown.columns.length === 0) shown = result;
+          if (result.columns.length > 0 || !shown || shown.columns.length === 0) {
+            shown = result;
+            shownSql = statement.sql;
+          }
         } catch (err) {
           error =
             statements.length > 1
@@ -304,12 +483,18 @@ export function App() {
     }
 
     runningTabs.current.delete(tabId);
+    if (cancelRequested.current.delete(tabId) && !error) {
+      messages.push('La consulta terminó antes de poder cancelarla.');
+    }
     updateTab(tabId, {
       isExecuting: false,
       error,
       messages,
-      ...(shown ? { result: shown } : {}),
+      ...(shown ? shownFields(shown, connId, tabId, shownSql) : {}),
     });
+    if (record) {
+      addToHistory(connId, querySql, !error, error ?? summary);
+    }
     if (tabId === activeTabId || !tabsRef.current.some((t) => t.id === activeTabId)) {
       setBottomTab(error || !shown || shown.columns.length === 0 ? 'messages' : 'results');
     }
@@ -321,6 +506,7 @@ export function App() {
     const reusable =
       current &&
       !current.isExecuting &&
+      countEdits(current.edits) === 0 &&
       current.generatedSql !== undefined &&
       current.generatedSql === current.sql &&
       current.connectionId === connId;
@@ -432,6 +618,7 @@ export function App() {
   const handleCloseTab = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (tabs.length === 1) return;
+    if (blockedByEdits(tabs.find((t) => t.id === id))) return;
     // Cierra su sesión: el servidor revierte lo que no se confirmó.
     invoke('close_session', { sessionId: id }).catch(() => undefined);
     const remaining = tabs.filter((t) => t.id !== id);
@@ -588,6 +775,16 @@ export function App() {
             </div>
 
             {/* Run Query Split Button (DataGrip style) */}
+            {activeTab.isExecuting && (
+              <button
+                onClick={() => handleCancel(activeTab.id)}
+                className="flex items-center gap-2 px-3.5 py-1.5 bg-rose-700 hover:bg-rose-600 text-white font-medium text-xs rounded-lg transition"
+                title="Cancelar la consulta en curso"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Cancelar</span>
+              </button>
+            )}
             <div className="flex items-center rounded-lg shadow-sm shadow-emerald-950">
               <button
                 onClick={() => handleExecuteQuery(undefined, activeCursorQuery)}
@@ -736,6 +933,18 @@ export function App() {
                     <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                   )}
                 </button>
+
+                <button
+                  onClick={() => setBottomTab('history')}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded font-medium transition ${
+                    bottomTab === 'history'
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <HistoryIcon className="w-3.5 h-3.5 text-blue-400" />
+                  <span>Historial</span>
+                </button>
               </div>
 
               {activeTab.result && (
@@ -751,7 +960,34 @@ export function App() {
             {/* Lower Tab Content */}
             <div className="flex-1 min-h-0 overflow-hidden">
               {bottomTab === 'results' ? (
-                <ResultsGrid result={activeTab.result} tableName={activeTab.title} />
+                <ResultsGrid
+                  result={activeTab.result}
+                  tableName={activeTab.title}
+                  resultKey={activeTab.resultKey}
+                  editing={
+                    activeTab.resultSource && {
+                      columns: activeTab.editColumns,
+                      pending: activeTab.edits ?? noEdits,
+                      notice: activeTab.editNotice,
+                      disabled: activeTab.isExecuting,
+                      prepare: () => prepareEdit(activeTab),
+                      onChange: (edits) => updateTab(activeTab.id, { edits }),
+                      onNotice: (editNotice) => updateTab(activeTab.id, { editNotice }),
+                      onReview: () => handleReviewEdits(activeTab),
+                    }
+                  }
+                />
+              ) : bottomTab === 'history' ? (
+                <HistoryPanel
+                  entries={history}
+                  connectionId={activeConnectionId}
+                  onOpen={openFromHistory}
+                  onClear={() =>
+                    invoke('clear_history')
+                      .then(() => setHistory([]))
+                      .catch((err) => showTabError(activeTabId, String(err)))
+                  }
+                />
               ) : (
                 <div className="p-4 h-full overflow-auto font-mono text-xs select-text">
                   {activeTab.messages && activeTab.messages.length > 0 && (
@@ -786,6 +1022,18 @@ export function App() {
           </div>
         </div>
       </div>
+
+      {review && (
+        <EditReview
+          sql={review.sql}
+          connectionName={connections.find((c) => c.id === review.source.id)?.name ?? review.source.id}
+          error={review.error}
+          isApplying={review.isApplying}
+          onApply={handleApplyEdits}
+          onCancelApply={() => handleCancel(review.tabId)}
+          onClose={() => setReview(null)}
+        />
+      )}
 
       {/* New Connection Modal */}
       <NewConnectionModal

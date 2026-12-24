@@ -1,9 +1,13 @@
 pub mod db;
+pub mod edit;
 pub mod export;
+pub mod history;
 pub mod models;
 pub mod storage;
 
 use db::DatabaseManager;
+use edit::{ApplyResult, Change, EditColumn, EditSource};
+use history::HistoryEntry;
 use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult};
 use serde_json::Value;
 use tauri::{AppHandle, State};
@@ -79,6 +83,57 @@ async fn execute_query(
     manager: State<'_, DatabaseManager>,
 ) -> Result<QueryResult, String> {
     manager.execute_query(&id, &session_id, &sql).await
+}
+
+#[tauri::command]
+async fn cancel_query(
+    id: String,
+    session_id: String,
+    manager: State<'_, DatabaseManager>,
+) -> Result<bool, String> {
+    manager.cancel_query(&id, &session_id).await
+}
+
+#[tauri::command]
+async fn prepare_edit(
+    source: EditSource,
+    manager: State<'_, DatabaseManager>,
+) -> Result<Vec<EditColumn>, String> {
+    manager.prepare_edit(source).await
+}
+
+#[tauri::command]
+async fn preview_edits(
+    source: EditSource,
+    changes: Vec<Change>,
+    manager: State<'_, DatabaseManager>,
+) -> Result<Vec<String>, String> {
+    manager.preview_edits(source, changes).await
+}
+
+#[tauri::command]
+async fn apply_edits(
+    source: EditSource,
+    changes: Vec<Change>,
+    reviewed: Vec<String>,
+    manager: State<'_, DatabaseManager>,
+) -> Result<ApplyResult, String> {
+    manager.apply_edits(source, changes, reviewed).await
+}
+
+#[tauri::command]
+async fn get_history(app: AppHandle) -> Result<Vec<HistoryEntry>, String> {
+    history::open_history(&app)?.load().await
+}
+
+#[tauri::command]
+async fn add_history(app: AppHandle, entry: HistoryEntry) -> Result<bool, String> {
+    history::open_history(&app)?.add(&entry).await
+}
+
+#[tauri::command]
+async fn clear_history(app: AppHandle) -> Result<(), String> {
+    history::open_history(&app)?.clear().await
 }
 
 #[tauri::command]
@@ -191,7 +246,14 @@ pub fn run() {
             disconnect_db,
             get_schema_metadata,
             execute_query,
+            cancel_query,
             close_session,
+            prepare_edit,
+            preview_edits,
+            apply_edits,
+            get_history,
+            add_history,
+            clear_history,
             validate_sql,
             create_demo_sqlite,
             export_query_result

@@ -51,6 +51,44 @@ export interface QueryResult {
   execution_time_ms: number;
   rows_affected: number;
   notice?: string;
+  /** Estado de la sesión al terminar; se exige el mismo para editar. */
+  epoch: number;
+}
+
+/** De dónde salió el resultado mostrado (mismos campos que en Rust). */
+export interface EditSource {
+  id: string;
+  session_id: string;
+  epoch: number;
+  sql: string;
+  columns: string[];
+}
+
+export interface EditColumn {
+  editable: boolean;
+  nullable: boolean;
+  primary_key: boolean;
+}
+
+/** Cambios sin aplicar: índice de fila original → columna → texto o NULL. */
+export interface PendingEdits {
+  updates: Record<number, Record<number, string | null>>;
+  deletes: number[];
+  inserts: Record<number, string | null>[];
+}
+
+export type EditChange =
+  | { kind: 'update'; row: QueryResult['rows'][number]; set: [number, string | null][] }
+  | { kind: 'delete'; row: QueryResult['rows'][number] }
+  | { kind: 'insert'; set: [number, string | null][] };
+
+export interface HistoryEntry {
+  at: number;
+  connection_id: string;
+  connection_name: string;
+  sql: string;
+  ok: boolean;
+  summary: string;
 }
 
 export interface QueryTab {
@@ -65,4 +103,11 @@ export interface QueryTab {
   messages?: string[];
   /** SQL generado al abrir una tabla: si no se edita, la pestaña se reutiliza. */
   generatedSql?: string;
+  /** Cambia en cada ejecución, no al refrescar tras aplicar cambios. */
+  resultKey?: number;
+  resultSource?: EditSource;
+  /** Columnas editables; se consultan al empezar a editar. */
+  editColumns?: EditColumn[];
+  edits?: PendingEdits;
+  editNotice?: string | null;
 }
