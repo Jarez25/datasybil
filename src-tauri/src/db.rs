@@ -7,8 +7,10 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use sqlparser::dialect::{MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;
-use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlRow};
-use sqlx::postgres::{PgConnectOptions, PgConnection, PgRow, PgSslMode};
+use sqlx::mysql::{MySqlConnectOptions, MySqlConnection, MySqlDatabaseError, MySqlRow};
+use sqlx::postgres::{
+    PgConnectOptions, PgConnection, PgDatabaseError, PgRow, PgSeverity, PgSslMode,
+};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteRow};
 use sqlx::{
     Column, ConnectOptions, Connection, Either, Executor, Row, Statement, TypeInfo, ValueRef,
@@ -882,6 +884,17 @@ fn resolve_pg_type_names<'a>(pool: &'a sqlx::PgPool, set: &'a mut ResultSet) -> 
 }
 
 fn is_connection_error(e: &sqlx::Error) -> bool {
+    // El servidor puede despedirse con un error propio antes de cortar: FATAL en
+    // PostgreSQL; clase 08 o 4031 (inactividad) en MySQL.
+    if let sqlx::Error::Database(db) = e {
+        if let Some(pg) = db.try_downcast_ref::<PgDatabaseError>() {
+            return matches!(pg.severity(), PgSeverity::Fatal | PgSeverity::Panic);
+        }
+        if let Some(my) = db.try_downcast_ref::<MySqlDatabaseError>() {
+            return my.number() == 4031 || my.code().is_some_and(|c| c.starts_with("08"));
+        }
+        return false;
+    }
     matches!(
         e,
         sqlx::Error::Io(_)
@@ -1316,7 +1329,7 @@ mod tests {
     }
 
     /// Requiere un PostgreSQL de pruebas: DATASYBIL_TEST_PG="puerto,usuario,clave".
-    /// Solo usa tablas temporales y un tipo en `pg_temp`.
+    /// (el esquema `datasybil_test` se borra y se crea de nuevo).
     #[tokio::test]
     #[ignore]
     async fn postgres_real() {
@@ -1364,6 +1377,52 @@ mod tests {
             json!(0)
         );
         assert_ne!(run(&m, "t", "SHOW TimeZone").await.rows[0][0], json!("UTC"));
-        m.get_schema_metadata("c").await.unwrap();
+
+        // Valores especiales, tal como los escribe el servidor.
+        let r = run(&m, "t", "SELECT 'NaN'::float8, '00000000-0000-0000-0000-000000000001'::uuid, '2026-12-17 10:00:00'::timestamp, '0044-03-15 BC'::date, 'null'::text, '1.50'::varchar, 'NaN'::numeric").await;
+        assert_eq!(
+            r.rows[0],
+            vec![
+                json!("NaN"), json!("00000000-0000-0000-0000-000000000001"), json!("2026-12-17 10:00:00"),
+                json!("0044-03-15 BC"), json!("null"), json!("1.50"), json!("NaN"),
+            ]
+        );
+
+        // Introspección, funciones y procedimientos.
+        run(&m, "t", "DROP SCHEMA IF EXISTS datasybil_test CASCADE").await;
+        run(&m, "t", "CREATE SCHEMA datasybil_test").await;
+        run(&m, "t", "CREATE TABLE datasybil_test.cliente(id serial PRIMARY KEY, nombre text NOT NULL)").await;
+        run(&m, "t", "CREATE FUNCTION datasybil_test.f() RETURNS int AS $$ BEGIN RETURN 7; END; $$ LANGUAGE plpgsql").await;
+        assert_eq!(run(&m, "t", "SELECT datasybil_test.f()").await.rows[0][0], json!(7));
+        let r = run(&m, "t", "INSERT INTO datasybil_test.cliente(nombre) VALUES ('Ana') RETURNING id").await;
+        assert_eq!(r.rows[0][0], json!(1));
+        let meta = m.get_schema_metadata("c").await.unwrap();
+        let schema = meta.schemas.iter().find(|s| s.name == "datasybil_test").unwrap();
+        let columns = &schema.tables.iter().find(|t| t.name == "cliente").unwrap().columns;
+        assert!(columns[0].is_primary_key && !columns[1].is_primary_key);
+
+        // Un error aborta la transacción, pero la sesión sigue y admite ROLLBACK.
+        run(&m, "t", "BEGIN").await;
+        assert!(m.execute_query("c", "t", "SELECT 1/0").await.is_err());
+        let error = m.execute_query("c", "t", "SELECT 1").await.unwrap_err();
+        assert!(error.contains("aborted"), "{error}");
+        run(&m, "t", "ROLLBACK").await;
+        run(&m, "t", "SELECT 1").await;
+
+        // COPY desde el cliente no está soportado: debe dar error, no colgarse.
+        let copy = tokio::time::timeout(
+            Duration::from_secs(5),
+            m.execute_query("c", "copia", "COPY datasybil_test.cliente FROM STDIN"),
+        )
+        .await;
+        assert!(copy.expect("COPY se quedó colgado").is_err());
+
+        // Si el servidor corta la sesión con una transacción abierta, se avisa.
+        run(&m, "t", "BEGIN").await;
+        let pid = run(&m, "t", "SELECT pg_backend_pid()").await.rows[0][0].to_string();
+        run(&m, "otra", &format!("SELECT pg_terminate_backend({pid})")).await;
+        let error = m.execute_query("c", "t", "SELECT 1").await.unwrap_err();
+        assert!(error.contains("se descartaron"), "{error}");
+        run(&m, "t", "DROP SCHEMA datasybil_test CASCADE").await;
     }
 }
