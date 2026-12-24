@@ -428,7 +428,7 @@ impl DatabaseManager {
                         TABLE_SCHEMA, 
                         TABLE_NAME, 
                         TABLE_TYPE, 
-                        COALESCE(TABLE_ROWS, 0)
+                        CAST(TABLE_ROWS AS SIGNED)
                     FROM information_schema.tables
                     WHERE TABLE_SCHEMA NOT IN ('information_schema', 'performance_schema', 'mysql', 'sys') {}
                     ORDER BY TABLE_SCHEMA, TABLE_NAME
@@ -487,10 +487,8 @@ impl DatabaseManager {
                     let schema: String = trow.try_get(0).unwrap_or_default();
                     let name: String = trow.try_get(1).unwrap_or_default();
                     let ttype: String = trow.try_get(2).unwrap_or_else(|_| "BASE TABLE".to_string());
-                    let row_count: i64 = trow
-                        .try_get::<i64, _>(3)
-                        .or_else(|_| trow.try_get::<u64, _>(3).map(|v| v as i64))
-                        .unwrap_or(0);
+                    // NULL en las vistas: no se muestra un 0 que sería falso.
+                    let row_count: Option<i64> = trow.try_get(3).unwrap_or(None);
 
                     let cols = col_map.remove(&(schema.clone(), name.clone())).unwrap_or_default();
 
@@ -499,7 +497,7 @@ impl DatabaseManager {
                         schema: Some(schema),
                         table_type: ttype,
                         columns: cols,
-                        row_count_estimate: Some(row_count),
+                        row_count_estimate: row_count,
                     });
                 }
 

@@ -58,28 +58,14 @@ export const Sidebar: React.FC<Props> = ({
   isDemoLoading,
   connectingIds = {},
 }) => {
-  const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({
-    'demo-sqlite': true,
-  });
-  const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({
-    'demo-sqlite-main': true,
-  });
+  const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({});
+  const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
   const [openMenuTableKey, setOpenMenuTableKey] = useState<string | null>(null);
 
   const toggleConnection = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    setExpandedConnections((prev) => {
-      const next = !prev[id];
-      // If opening, auto-expand first schema
-      if (next && metadataMap[id]?.schemas?.length) {
-        setExpandedSchemas((sPrev) => ({
-          ...sPrev,
-          [`${id}-${metadataMap[id].schemas[0].name}`]: true,
-        }));
-      }
-      return { ...prev, [id]: next };
-    });
+    setExpandedConnections((prev) => ({ ...prev, [id]: !prev[id] }));
     onSelectConnection(id);
   };
 
@@ -134,7 +120,7 @@ export const Sidebar: React.FC<Props> = ({
       {/* Tree Content */}
       <div className="flex-1 overflow-y-auto p-2 space-y-1 text-xs">
         {connections.map((conn) => {
-          const isConnExpanded = expandedConnections[conn.id] ?? (conn.id === activeConnectionId);
+          const isConnExpanded = !!expandedConnections[conn.id];
           const isSelected = activeConnectionId === conn.id;
           const meta = metadataMap[conn.id];
           const isConnecting = !!connectingIds[conn.id];
@@ -232,7 +218,7 @@ export const Sidebar: React.FC<Props> = ({
                   ) : (
                     meta.schemas.map((schema) => {
                       const schemaKey = `${conn.id}-${schema.name}`;
-                      const isSchemaExpanded = expandedSchemas[schemaKey] ?? true;
+                      const isSchemaExpanded = !!expandedSchemas[schemaKey];
 
                       return (
                         <div key={schema.name}>

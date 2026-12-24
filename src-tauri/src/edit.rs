@@ -1061,6 +1061,14 @@ mod tests {
         ] {
             run(&m, "t", sql).await;
         }
+        // El explorador muestra las filas estimadas; una vista no tiene.
+        run(&m, "t", "CREATE VIEW vista AS SELECT * FROM t").await;
+        run(&m, "t", "ANALYZE TABLE t").await;
+        let meta = m.get_schema_metadata("c").await.unwrap();
+        let schema = meta.schemas.iter().find(|s| s.name == "datasybil_edit").unwrap();
+        let estimate = |name: &str| schema.tables.iter().find(|t| t.name == name).unwrap().row_count_estimate;
+        assert_eq!((estimate("t"), estimate("vista")), (Some(2), None));
+
         let (s, rows) = open(&m, "SELECT * FROM raro ORDER BY k").await;
         let info = m.prepare_edit(s.clone()).await.unwrap();
         assert_eq!(info.iter().map(|c| c.editable).collect::<Vec<_>>(), [true, true, true, true, true, true, false, true, false, true, true]);

@@ -149,11 +149,15 @@ export function extractTableAliases(sql: string): Map<string, string> {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function createSqlCompletionProvider(monacoInstance: any, getMetadata: () => DatabaseMetadata | null | undefined) {
   return {
-    triggerCharacters: [' ', '.', '(', ',', '\n'],
+    triggerCharacters: [' ', '.', '(', ','],
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    provideCompletionItems: (model: any, position: any) => {
+    provideCompletionItems: (model: any, position: any, context: any) => {
       const lineContent = model.getLineContent(position.lineNumber);
       const textUntilPosition = lineContent.substring(0, position.column - 1);
+      // Un espacio de sangría o tras `;` no abre la lista (Ctrl+Espacio sí).
+      const byCharacter =
+        context?.triggerKind === monacoInstance.languages.CompletionTriggerKind.TriggerCharacter;
+      if (byCharacter && /(^|;)\s*$/.test(textUntilPosition)) return { suggestions: [] };
       const fullText = model.getValue();
 
       const word = model.getWordUntilPosition(position);

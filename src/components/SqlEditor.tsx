@@ -154,6 +154,11 @@ export const SqlEditor: React.FC<Props> = ({
       wordWrap: 'on',
       automaticLayout: true,
       suggestOnTriggerCharacters: true,
+      // Si la lista sale sola tras un espacio, nada queda elegido y Enter salta
+      // de línea; al escribir una palabra o usar las flechas, Enter acepta.
+      suggest: { selectionMode: 'whenQuickSuggestion' },
+      // Con la palabra ya completa, Enter también salta de línea.
+      acceptSuggestionOnEnter: 'smart',
       tabSize: 2,
     });
 

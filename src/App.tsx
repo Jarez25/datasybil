@@ -92,7 +92,8 @@ export function App() {
 
   const [connectingIds, setConnectingIds] = useState<Record<string, boolean>>({});
 
-  // Auto-load saved connections on first launch; fallback to demo if none saved
+  // Al abrir solo se listan las conexiones guardadas: ni se conecta ni se elige
+  // ninguna, y la demo se carga únicamente si se pide.
   useEffect(() => {
     loadInitialConnections();
     invoke<HistoryEntry[]>('get_history')
@@ -147,18 +148,10 @@ export function App() {
   const loadInitialConnections = async () => {
     try {
       const saved: ConnectionConfig[] = await invoke('get_saved_connections');
-      if (saved && saved.length > 0) {
-        setConnections(saved);
-        const first = saved[0];
-        setTabs((prev) => prev.map((t) => ({ ...t, connectionId: t.connectionId ?? first.id })));
-        activateAndConnect(first);
-      } else {
-        handleLoadDemo();
-      }
+      setConnections(saved);
     } catch (err) {
-      console.error('Failed to load saved connections, loading demo:', err);
+      console.error('Failed to load saved connections:', err);
       showTabError(activeTabId, `No se pudieron cargar las conexiones guardadas: ${err}`);
-      handleLoadDemo();
     }
   };
 

@@ -615,8 +615,8 @@ export const ResultsGrid: React.FC<Props> = ({ result, tableName = 'result_set',
                     title="Clic para ordenar (Ascendente / Descendente / Quitar orden)"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span className="font-semibold text-zinc-100 truncate">{col.name}</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-zinc-100 whitespace-nowrap">{col.name}</span>
                         {isSorted ? (
                           sortConfig.direction === 'asc' ? (
                             <ArrowUp className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
