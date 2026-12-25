@@ -520,7 +520,7 @@ export default function App() {
             {
               Icon: DatabaseBackup,
               title: 'Respaldos .sql',
-              text: 'Exporta bases MySQL completas e importa archivos .sql grandes en MySQL, PostgreSQL y SQLite, con progreso.',
+              text: 'Exporta bases MySQL y SQLite o esquemas de PostgreSQL, e importa archivos .sql grandes en los tres motores, con progreso.',
             },
             {
               Icon: FolderOpen,

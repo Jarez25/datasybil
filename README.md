@@ -79,7 +79,7 @@ Más información en la [página de DataSybil](https://landing-nu-three-87.verce
 ### 6. 🛠️ Diseñador de Tablas y Respaldos
 * **Diseñador de tablas:** crea y modifica columnas, clave primaria, índices y llaves foráneas viendo el SQL exacto antes de aplicarlo. En tablas SQLite ya creadas solo se pueden añadir, renombrar y borrar columnas e índices.
 * **Estructura de tabla:** columnas, índices, llaves foráneas y sentencia de creación.
-* **Exportar respaldo:** genera un `.sql` de una base MySQL o SQLite.
+* **Exportar respaldo:** genera un `.sql` de una base MySQL o SQLite, o de un esquema de PostgreSQL (12 o posterior). En PostgreSQL no incluye dueños ni permisos.
 * **Importar `.sql`:** ejecuta archivos grandes en MySQL, PostgreSQL y SQLite, con progreso y cancelación.
 
 ---
@@ -221,6 +221,8 @@ DATASYBIL_TEST_MYSQL="puerto,usuario,clave" cargo test --lib -- --ignored mysql_
 DATASYBIL_TEST_PG="puerto,usuario,clave" cargo test --lib -- --ignored postgres_real
 cargo test --lib -- --ignored almacen_real   # almacén de contraseñas del sistema
 ```
+
+La prueba de respaldo de PostgreSQL necesita además `DATASYBIL_TEST_PG_EXEC` (orden que ejecuta `pg_dump` y `psql`, por ejemplo `docker exec -i mi-postgres`) y la de importación, `DATASYBIL_TEST_PG_DUMP`.
 
 Las contraseñas de las conexiones se guardan en el almacén seguro del sistema (Administrador de credenciales en Windows, Secret Service en Linux), no en `connections.json`.
 
