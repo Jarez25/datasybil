@@ -500,7 +500,7 @@ export const Sidebar: React.FC<Props> = ({
 
       {/* Footer Info */}
       <div className="p-3 border-t border-zinc-800 text-[11px] text-zinc-500 flex items-center justify-between bg-zinc-950">
-        <span>DataSybil Core v0.1.0</span>
+        <span>DataSybil Core v0.2.0</span>
         <button
           onClick={onLoadDemo}
           disabled={isDemoLoading}

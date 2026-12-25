@@ -1,6 +1,6 @@
 [package]
 name = "datasybil"
-version = "0.1.0"
+version = "0.2.0"
 description = "High-performance, open-source database IDE in Rust"
 authors = ["DataSybil Contributors"]
 edition = "2024"

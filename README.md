@@ -25,7 +25,7 @@ Construido combinando la seguridad de memoria y rendimiento de **Rust** en el n�
 
 ## ⬇️ Descargar para Windows
 
-- **[Instalador](https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.1.0_x64-setup.exe)** (6 MB): se instala solo para tu usuario, sin permisos de administrador.
+- **[Instalador](https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.2.0_x64-setup.exe)** (6 MB): se instala solo para tu usuario, sin permisos de administrador.
 - **[Portable (.zip)](https://github.com/Jarez25/datasybil/raw/main/portable/DataSybil.zip)**: descomprime y ejecuta.
 
 La app aún no tiene firma digital. Si Windows muestra «Windows protegió su PC», pulsa **Más información** y **Ejecutar de todas formas**.
