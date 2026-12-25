@@ -50,6 +50,11 @@ impl SecretStore for SystemSecrets {
     }
 }
 
+/// Nombre en el almacén de la contraseña o frase del túnel SSH.
+fn ssh_secret_id(id: &str) -> String {
+    format!("{id}.ssh")
+}
+
 /// Conexiones guardadas: los datos van a un JSON y las contraseñas a `S`.
 pub struct ConnectionStore<S> {
     path: PathBuf,
@@ -162,6 +167,9 @@ impl<S: SecretStore> ConnectionStore<S> {
         if let Some(password) = config.password.take() {
             self.set_secret(&config.id, password).await?;
         }
+        if let Some(password) = config.ssh.as_mut().and_then(|ssh| ssh.password.take()) {
+            self.set_secret(&ssh_secret_id(&config.id), password).await?;
+        }
         config.create_if_missing = None;
 
         if let Some(existing) = configs.iter_mut().find(|c| c.id == config.id) {
@@ -177,7 +185,17 @@ impl<S: SecretStore> ConnectionStore<S> {
         let mut configs = self.read().await?;
         configs.retain(|c| c.id != id);
         self.write(&configs).await?;
+        self.set_secret(&ssh_secret_id(id), String::new()).await?;
         self.set_secret(id, String::new()).await
+    }
+
+    /// Completa la contraseña o frase del túnel SSH.
+    pub async fn fill_ssh_password(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        if let Some(ssh) = config.ssh.as_mut().filter(|ssh| ssh.password.is_none()) {
+            let id = ssh_secret_id(&config.id);
+            ssh.password = self.with_secrets(move |s| s.get(&id)).await?;
+        }
+        Ok(())
     }
 
     /// Completa la contraseña de una conexión guardada.
@@ -254,6 +272,7 @@ mod tests {
             database: None,
             file_path: None,
             ssl_mode: None,
+            ssh: None,
             create_if_missing: Some(true),
         }
     }
@@ -274,6 +293,29 @@ mod tests {
 
         store.delete("a").await.unwrap();
         assert!(store.load().await.unwrap().is_empty());
+        assert!(store.secrets.saved.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn la_clave_del_tunel_tampoco_llega_al_archivo() {
+        let store = store("ssh", FakeSecrets::default());
+        let mut c = config("a", Some("base"));
+        c.ssh = Some(crate::models::SshConfig {
+            host: "servidor".into(),
+            port: 22,
+            username: "ana".into(),
+            key_path: Some("C:/id".into()),
+            password: Some("fr4se ñ".into()),
+        });
+        store.save(c).await.unwrap();
+        assert!(!std::fs::read_to_string(&store.path).unwrap().contains("fr4se"));
+        let mut loaded = store.load().await.unwrap().remove(0);
+        assert_eq!(loaded.ssh.as_ref().unwrap().password, None);
+        store.fill_ssh_password(&mut loaded).await.unwrap();
+        store.fill_password(&mut loaded).await.unwrap();
+        assert_eq!(loaded.ssh.unwrap().password.as_deref(), Some("fr4se ñ"));
+        assert_eq!(loaded.password.as_deref(), Some("base"));
+        store.delete("a").await.unwrap();
         assert!(store.secrets.saved.lock().unwrap().is_empty());
     }
 

@@ -20,9 +20,25 @@ pub struct ConnectionConfig {
     pub database: Option<String>,
     pub file_path: Option<String>, // For SQLite
     pub ssl_mode: Option<String>,
+    /// Si está, se llega a la base a través de este servidor SSH.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshConfig>,
     /// Solo al crear la conexión SQLite; no se guarda.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create_if_missing: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SshConfig {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    /// Clave privada; sin ella se entra con contraseña.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<String>,
+    /// Contraseña o frase de la clave. No se guarda en el archivo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

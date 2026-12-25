@@ -1,5 +1,23 @@
 export type DriverType = 'postgres' | 'mysql' | 'sqlite';
 
+export interface SshConfig {
+  host: string;
+  port: number;
+  username: string;
+  /** Clave privada; sin ella se entra con contraseña. */
+  key_path?: string;
+  /** Contraseña o frase de la clave. */
+  password?: string;
+}
+
+/** Identidad de un servidor SSH que aún no se ha aceptado. */
+export interface SshHostKey {
+  host: string;
+  port: number;
+  key: string;
+  fingerprint: string;
+}
+
 export interface ConnectionConfig {
   id: string;
   name: string;
@@ -11,6 +29,8 @@ export interface ConnectionConfig {
   database?: string;
   file_path?: string;
   ssl_mode?: string;
+  /** Si está, se llega a la base a través de este servidor SSH. */
+  ssh?: SshConfig;
   /** Solo SQLite, al crear la conexión. */
   create_if_missing?: boolean;
 }

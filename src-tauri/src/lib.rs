@@ -5,6 +5,7 @@ pub mod export;
 pub mod history;
 pub mod models;
 pub mod sql_split;
+pub mod ssh;
 pub mod storage;
 pub mod structure;
 
@@ -14,11 +15,12 @@ use edit::{ApplyResult, Change, EditColumn, EditSource};
 use history::HistoryEntry;
 use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult};
 use serde_json::Value;
+use ssh::{HostKey, KnownHosts};
 use std::path::Path;
 use std::sync::Arc;
 use structure::TableStructure;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 async fn get_saved_connections(app: AppHandle) -> Result<Vec<ConnectionConfig>, String> {
@@ -37,7 +39,48 @@ async fn delete_saved_connection(
     manager: State<'_, DatabaseManager>,
 ) -> Result<(), String> {
     let _ = manager.disconnect(&id).await;
-    storage::open_store(&app)?.delete(&id).await
+    let store = storage::open_store(&app)?;
+    let ssh = store.load().await?.into_iter().find(|c| c.id == id).and_then(|c| c.ssh);
+    store.delete(&id).await?;
+    // Sin conexiones que lo usen, se olvida la identidad del servidor SSH.
+    if let Some(ssh) = ssh
+        && !uses_ssh_host(&store.load().await?, &ssh.host, ssh.port)
+    {
+        known_hosts(&app)?.forget(&ssh.host, ssh.port).await?;
+    }
+    Ok(())
+}
+
+fn known_hosts(app: &AppHandle) -> Result<KnownHosts, String> {
+    let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
+    Ok(KnownHosts::new(&dir))
+}
+
+fn uses_ssh_host(connections: &[ConnectionConfig], host: &str, port: u16) -> bool {
+    connections
+        .iter()
+        .filter_map(|c| c.ssh.as_ref())
+        .any(|s| s.port == port && s.host.trim().eq_ignore_ascii_case(host.trim()))
+}
+
+/// Guarda la identidad de un servidor SSH que el usuario acaba de aceptar.
+#[tauri::command]
+async fn trust_ssh_host(app: AppHandle, key: HostKey) -> Result<(), String> {
+    let hosts = known_hosts(&app)?;
+    // Una identidad anterior solo cuenta si alguna conexión guardada la usa.
+    if !uses_ssh_host(&storage::open_store(&app)?.load().await?, &key.host, key.port) {
+        hosts.forget(&key.host, key.port).await?;
+    }
+    hosts.trust(&key).await
+}
+
+#[tauri::command]
+async fn pick_ssh_key() -> Option<String> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title("Elegir clave privada SSH");
+    if let Some(home) = std::env::home_dir() {
+        dialog = dialog.set_directory(home.join(".ssh"));
+    }
+    dialog.pick_file().await.map(|f| f.path().to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -62,9 +105,15 @@ async fn connect_db(
     manager: State<'_, DatabaseManager>,
 ) -> Result<String, String> {
     if !matches!(config.driver, DriverType::Sqlite) {
-        storage::open_store(&app)?.fill_password(&mut config).await?;
+        let store = storage::open_store(&app)?;
+        store.fill_password(&mut config).await?;
+        store.fill_ssh_password(&mut config).await?;
     }
-    manager.connect(config).await
+    let host_key = match &config.ssh {
+        Some(ssh) => known_hosts(&app)?.get(&ssh.host, ssh.port).await?,
+        None => None,
+    };
+    manager.connect_with(config, host_key).await
 }
 
 #[tauri::command]
@@ -251,6 +300,7 @@ async fn create_demo_sqlite(manager: State<'_, DatabaseManager>) -> Result<Strin
         database: Some("demo.db".to_string()),
         file_path: Some(":memory:".to_string()),
         ssl_mode: None,
+        ssh: None,
         create_if_missing: None,
     };
 
@@ -326,6 +376,8 @@ pub fn run() {
             delete_saved_connection,
             is_connection_active,
             connect_db,
+            trust_ssh_host,
+            pick_ssh_key,
             disconnect_db,
             get_schema_metadata,
             execute_query,

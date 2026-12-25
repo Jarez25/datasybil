@@ -9,6 +9,7 @@ import {
   HistoryEntry,
   QueryResult,
   QueryTab,
+  SshHostKey,
   TableMetadata,
 } from './types';
 import { extractStatements } from './utils/sqlParser';
@@ -161,13 +162,32 @@ export function App() {
     }
   };
 
+  /** Conecta; si el servidor SSH es nuevo, pide antes confirmar su identidad. */
+  const connectDb = async (config: ConnectionConfig): Promise<string> => {
+    const unknownHost = 'ssh-host-desconocido:';
+    try {
+      return await invoke<string>('connect_db', { config });
+    } catch (err) {
+      if (typeof err !== 'string' || !err.startsWith(unknownHost)) throw err;
+      const key: SshHostKey = JSON.parse(err.slice(unknownHost.length));
+      const accepted = window.confirm(
+        `Es la primera vez que te conectas al servidor SSH ${key.host}:${key.port}.\n\n` +
+          `Su identidad es:\n${key.fingerprint}\n\n` +
+          'Compárala con la que te dé el administrador del servidor. ¿Confías en él y quieres conectar?'
+      );
+      if (!accepted) throw 'No se aceptó la identidad del servidor SSH; no se envió ninguna contraseña.';
+      await invoke('trust_ssh_host', { key });
+      return await invoke<string>('connect_db', { config });
+    }
+  };
+
   const activateAndConnect = async (config: ConnectionConfig) => {
     const id = config.id;
     setConnectingIds((prev) => ({ ...prev, [id]: true }));
     try {
       const isActive: boolean = await invoke('is_connection_active', { id });
       if (!isActive) {
-        await invoke('connect_db', { config });
+        await connectDb(config);
       }
       const meta: DatabaseMetadata = await invoke('get_schema_metadata', { id });
       setMetadataMap((prev) => ({ ...prev, [id]: meta }));
@@ -237,7 +257,7 @@ export function App() {
   };
 
   const handleConnect = async (config: ConnectionConfig) => {
-    const connId: string = await invoke('connect_db', { config });
+    const connId = await connectDb(config);
     const finalConfig = { ...config, id: connId };
 
     // Persist to native storage
@@ -248,10 +268,14 @@ export function App() {
       throw err;
     }
 
-    // La contraseña ya está en el almacén seguro: no se guarda en la interfaz.
+    // Las contraseñas ya están en el almacén seguro: no se guardan en la interfaz.
     setConnections((prev) => {
       const filtered = prev.filter((c) => c.id !== connId);
-      return [...filtered, { ...finalConfig, password: undefined }];
+      return [...filtered, {
+        ...finalConfig,
+        password: undefined,
+        ssh: finalConfig.ssh && { ...finalConfig.ssh, password: undefined },
+      }];
     });
 
     // Fetch schema metadata

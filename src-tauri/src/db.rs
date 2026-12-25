@@ -2,6 +2,7 @@ use crate::models::{
     ColumnInfo, ColumnMetadata, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult,
     SchemaMetadata, SqlValidationResult, TableMetadata,
 };
+use crate::ssh::Tunnel;
 use futures_util::TryStreamExt;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -84,6 +85,7 @@ struct ManagedConnection {
     config: ConnectionConfig,
     pool: ManagedPool,
     target: ConnectTarget,
+    tunnel: Option<Tunnel>,
     sessions: Mutex<HashMap<String, Arc<TabSession>>>,
 }
 
@@ -120,39 +122,34 @@ impl DatabaseManager {
     }
 
     pub async fn connect(&self, config: ConnectionConfig) -> Result<String, String> {
-        let target = connect_target(&config)?;
-        let pool = match &target {
-            ConnectTarget::Sqlite(opts) => {
-                let mut pool_opts = sqlx::sqlite::SqlitePoolOptions::new().max_connections(5);
-                if is_memory(&config) {
-                    // La base en memoria desaparece al cerrarse su última conexión.
-                    pool_opts = pool_opts
-                        .min_connections(1)
-                        .idle_timeout(None)
-                        .max_lifetime(None);
-                }
-                ManagedPool::Sqlite(
-                    pool_opts
-                        .connect_with(opts.clone())
-                        .await
-                        .map_err(|e| format!("Error al abrir SQLite: {}", e))?,
+        self.connect_with(config, None).await
+    }
+
+    /// `ssh_host_key`: identidad ya aceptada del servidor SSH, si hay túnel.
+    pub async fn connect_with(
+        &self,
+        config: ConnectionConfig,
+        ssh_host_key: Option<String>,
+    ) -> Result<String, String> {
+        let mut reached = config.clone();
+        let tunnel = match &config.ssh {
+            Some(ssh) if !matches!(config.driver, DriverType::Sqlite) => {
+                let default_port = if matches!(config.driver, DriverType::MySql) { 3306 } else { 5432 };
+                let tunnel = Tunnel::open(
+                    ssh,
+                    ssh_host_key.as_deref(),
+                    config.host.as_deref().unwrap_or("localhost"),
+                    config.port.unwrap_or(default_port),
                 )
+                .await?;
+                reached.host = Some("127.0.0.1".to_string());
+                reached.port = Some(tunnel.port);
+                Some(tunnel)
             }
-            ConnectTarget::Postgres(opts) => ManagedPool::Postgres(
-                sqlx::postgres::PgPoolOptions::new()
-                    .max_connections(5)
-                    .connect_with(opts.clone())
-                    .await
-                    .map_err(|e| format!("Error al conectar con PostgreSQL: {}", e))?,
-            ),
-            ConnectTarget::MySql(opts) => ManagedPool::MySql(
-                sqlx::mysql::MySqlPoolOptions::new()
-                    .max_connections(5)
-                    .connect_with(opts.clone())
-                    .await
-                    .map_err(|e| format!("Error al conectar con MySQL: {}", e))?,
-            ),
+            _ => None,
         };
+        let target = connect_target(&reached)?;
+        let pool = through(tunnel.as_ref(), open_pool(&target, &config)).await?;
 
         let id = config.id.clone();
         self.connections.write().await.insert(
@@ -161,10 +158,16 @@ impl DatabaseManager {
                 config,
                 pool,
                 target,
+                tunnel,
                 sessions: Mutex::new(HashMap::new()),
             }),
         );
         Ok(id)
+    }
+
+    /// Puerto local del túnel SSH de una conexión.
+    pub async fn tunnel_port(&self, id: &str) -> Option<u16> {
+        self.get(id).await.ok()?.tunnel.as_ref().map(|t| t.port)
     }
 
     pub async fn disconnect(&self, id: &str) -> Result<(), String> {
@@ -716,7 +719,7 @@ impl ManagedConnection {
                 }
                 let mut session = match session {
                     Some(s) => s,
-                    None => match Session::open(&self.target, &tab.cancelled).await {
+                    None => match through(self.tunnel.as_ref(), Session::open(&self.target, &tab.cancelled)).await {
                         Ok((s, server_id)) => {
                             slot.server_id = server_id;
                             slot.epoch = next_epoch();
@@ -840,6 +843,66 @@ impl ManagedConnection {
 const STALE_RESULT: &str = "La sesión cambió desde que se mostró este resultado. Vuelve a ejecutar la consulta para editarlo.";
 const ABORTED: &str = "Se dejó de esperar al servidor y se cerró la sesión de esta pestaña. Si la consulta modificaba datos, comprueba si llegó a aplicarse.";
 const LOST_SESSION: &str = "Se perdió la conexión con el servidor. La transacción sin confirmar, las variables y el USE de esta pestaña se descartaron; la próxima ejecución abrirá una sesión nueva.";
+
+/// Si falla el túnel, cuenta su motivo en vez de «se cortó la conexión».
+fn through<'a, T: Send + 'a>(
+    tunnel: Option<&'a Tunnel>,
+    opening: BoxFuture<'a, Result<T, String>>,
+) -> BoxFuture<'a, Result<T, String>> {
+    let Some(tunnel) = tunnel else {
+        return opening;
+    };
+    let failed = tunnel.failed();
+    Box::pin(async move {
+        tokio::select! {
+            biased;
+            reason = failed => Err(reason),
+            result = opening => result,
+        }
+    })
+}
+
+/// Conexiones para el explorador y las órdenes auxiliares. En caja con `Send`
+/// explícito (ver `Session::run`).
+fn open_pool<'a>(
+    target: &'a ConnectTarget,
+    config: &'a ConnectionConfig,
+) -> BoxFuture<'a, Result<ManagedPool, String>> {
+    Box::pin(async move {
+        Ok(match target {
+            ConnectTarget::Sqlite(opts) => {
+                let mut pool_opts = sqlx::sqlite::SqlitePoolOptions::new().max_connections(5);
+                if is_memory(config) {
+                    // La base en memoria desaparece al cerrarse su última conexión.
+                    pool_opts = pool_opts
+                        .min_connections(1)
+                        .idle_timeout(None)
+                        .max_lifetime(None);
+                }
+                ManagedPool::Sqlite(
+                    pool_opts
+                        .connect_with(opts.clone())
+                        .await
+                        .map_err(|e| format!("Error al abrir SQLite: {}", e))?,
+                )
+            }
+            ConnectTarget::Postgres(opts) => ManagedPool::Postgres(
+                sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(5)
+                    .connect_with(opts.clone())
+                    .await
+                    .map_err(|e| format!("Error al conectar con PostgreSQL: {}", e))?,
+            ),
+            ConnectTarget::MySql(opts) => ManagedPool::MySql(
+                sqlx::mysql::MySqlPoolOptions::new()
+                    .max_connections(5)
+                    .connect_with(opts.clone())
+                    .await
+                    .map_err(|e| format!("Error al conectar con MySQL: {}", e))?,
+            ),
+        })
+    })
+}
 
 fn is_memory(config: &ConnectionConfig) -> bool {
     matches!(config.file_path.as_deref(), None | Some(":memory:"))
@@ -1317,6 +1380,7 @@ mod tests {
             database: None,
             file_path: file_path.map(Into::into),
             ssl_mode: None,
+            ssh: None,
             create_if_missing: None,
         }
     }

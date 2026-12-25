@@ -25,6 +25,7 @@ futures-util = "0.3"
 iana-time-zone = "0.1"
 keyring = { version = "3", features = ["windows-native", "apple-native", "async-secret-service", "tokio", "crypto-rust"] }
 rfd = "0.15"
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "rsa", "cipher-aes-ctr", "cipher-aes-cbc", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "hash-sha1"] }
 
 [profile.release]
 codegen-units = 1
