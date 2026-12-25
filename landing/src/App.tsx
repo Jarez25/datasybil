@@ -41,7 +41,7 @@ export default function App() {
   const [faqOpen, setFaqOpen] = useState<number | null>(0);
 
   const repoUrl = 'https://github.com/Jarez25/datasybil';
-  const installerUrl = '/descargas/DataSybil_0.2.0_x64-setup.exe';
+  const installerUrl = '/descargas/DataSybil_0.3.0_x64-setup.exe';
   const portableUrl = 'https://github.com/Jarez25/datasybil/raw/main/portable/DataSybil.zip';
   const cloneCmd = 'git clone https://github.com/Jarez25/datasybil.git';
 
@@ -63,7 +63,7 @@ export default function App() {
 
       {/* Top Banner */}
       <div className="relative z-50 border-b border-emerald-500/20 bg-emerald-950/40 backdrop-blur-md px-4 py-2 text-center text-xs font-medium text-emerald-300">
-        <span>⚡ Nuevo: diseñador de tablas, túnel SSH, respaldos y archivos .sql</span>
+        <span>⚡ Nuevo: exporta PostgreSQL y se actualiza sola</span>
         <a
           href={repoUrl}
           target="_blank"
@@ -86,7 +86,7 @@ export default function App() {
             <div className="flex items-baseline gap-2">
               <span className="text-xl font-bold tracking-tight text-white">DataSybil</span>
               <span className="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono-code font-semibold">
-                v0.2.0
+                v0.3.0
               </span>
             </div>
           </div>

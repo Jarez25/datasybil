@@ -51,6 +51,8 @@ interface Props {
   onBackup: (mode: 'export' | 'import', schemaName: string, connectionId: string) => void;
   isDemoLoading: boolean;
   connectingIds?: Record<string, boolean>;
+  version: string;
+  onCheckUpdates: () => void;
 }
 
 export const Sidebar: React.FC<Props> = ({
@@ -70,6 +72,8 @@ export const Sidebar: React.FC<Props> = ({
   onBackup,
   isDemoLoading,
   connectingIds = {},
+  version,
+  onCheckUpdates,
 }) => {
   const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({});
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
@@ -500,7 +504,9 @@ export const Sidebar: React.FC<Props> = ({
 
       {/* Footer Info */}
       <div className="p-3 border-t border-zinc-800 text-[11px] text-zinc-500 flex items-center justify-between bg-zinc-950">
-        <span>DataSybil Core v0.2.0</span>
+        <button onClick={onCheckUpdates} title="Buscar actualizaciones" className="hover:text-zinc-300 transition">
+          DataSybil Core v{version}
+        </button>
         <button
           onClick={onLoadDemo}
           disabled={isDemoLoading}

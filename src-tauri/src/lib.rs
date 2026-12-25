@@ -10,6 +10,7 @@ pub mod sql_split;
 pub mod ssh;
 pub mod storage;
 pub mod structure;
+pub mod updates;
 pub mod workspace;
 
 use backup::{ExportOptions, ExportSummary, ImportSummary, Progress, SqlFileInfo};
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use structure::TableStructure;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
+use updates::{Available, Updates};
 use workspace::{Loaded, Owner, Workspace};
 
 #[tauri::command]
@@ -458,6 +460,17 @@ async fn create_demo_sqlite(manager: State<'_, DatabaseManager>) -> Result<Strin
     Ok(id)
 }
 
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<Option<Available>, String> {
+    updates::check(&app).await
+}
+
+/// Descarga y comprueba la versión nueva; se instala al cerrar la ventana.
+#[tauri::command]
+async fn download_update(app: AppHandle, on_progress: Channel<Progress>) -> Result<(), String> {
+    updates::download(&app, progress_to(on_progress)).await
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let db_manager = DatabaseManager::new();
@@ -465,7 +478,13 @@ pub fn run() {
     tauri::Builder::default()
         .manage(db_manager)
         .manage(Owner::default())
+        .manage(Updates::default())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(|app| {
+            updates::register(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_saved_connections,
             save_connection,
@@ -501,8 +520,15 @@ pub fn run() {
             apply_design,
             validate_sql,
             create_demo_sqlite,
-            export_query_result
+            export_query_result,
+            check_update,
+            download_update
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running datasybil application");
+        .build(tauri::generate_context!())
+        .expect("error while running datasybil application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                updates::install_ready(app);
+            }
+        });
 }

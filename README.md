@@ -25,10 +25,12 @@ Construido combinando la seguridad de memoria y rendimiento de **Rust** en el n�
 
 ## ⬇️ Descargar para Windows
 
-- **[Instalador](https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.2.0_x64-setup.exe)** (6 MB): se instala solo para tu usuario, sin permisos de administrador.
+- **[Instalador](https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.3.0_x64-setup.exe)** (6 MB): se instala solo para tu usuario, sin permisos de administrador.
 - **[Portable (.zip)](https://github.com/Jarez25/datasybil/raw/main/portable/DataSybil.zip)**: descomprime y ejecuta.
 
 La app aún no tiene firma digital. Si Windows muestra «Windows protegió su PC», pulsa **Más información** y **Ejecutar de todas formas**.
+
+La app instalada avisa cuando hay una versión nueva y la instala con un clic, tras comprobar que la firmó este proyecto. Para ello consulta la página de DataSybil al abrir y una vez al día. El portable solo avisa.
 
 Más información en la [página de DataSybil](https://landing-nu-three-87.vercel.app/).
 
@@ -204,6 +206,12 @@ npm run tauri build
 Los artefactos se generarán en:
 * **Windows:** `src-tauri/target/release/bundle/msi/` y `nsis/` (instaladores `.msi` y `.exe`).
 * **Linux:** `src-tauri/target/release/bundle/deb/` y `appimage/` (paquetes `.deb` y `.AppImage`).
+
+### Publicar una versión (mantenedores)
+
+1. Sube la versión en `package.json`, `src-tauri/Cargo.toml` y `src-tauri/tauri.conf.json`.
+2. Con la clave de firma en `TAURI_SIGNING_PRIVATE_KEY` y `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, compila: `npx tauri build --bundles nsis --config src-tauri/tauri.release.json`.
+3. `node scripts/publicar.mjs "Novedades en una frase"` prepara la landing; luego se despliega.
 
 ---
 

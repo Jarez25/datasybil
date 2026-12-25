@@ -1,6 +1,6 @@
 [package]
 name = "datasybil"
-version = "0.2.0"
+version = "0.3.0"
 description = "High-performance, open-source database IDE in Rust"
 authors = ["DataSybil Contributors"]
 edition = "2024"
@@ -26,6 +26,7 @@ iana-time-zone = "0.1"
 keyring = { version = "3", features = ["windows-native", "apple-native", "async-secret-service", "tokio", "crypto-rust"] }
 rfd = "0.15"
 russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "rsa", "cipher-aes-ctr", "cipher-aes-cbc", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-encryption", "hash-sha1"] }
+tauri-plugin-updater = { version = "2", default-features = false, features = ["rustls-tls", "system-proxy"] }
 
 [profile.release]
 codegen-units = 1

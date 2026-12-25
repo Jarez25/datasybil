@@ -18,6 +18,7 @@ import { extractStatements } from './utils/sqlParser';
 import { countEdits, noEdits, toChanges } from './utils/edits';
 import { fileName, isDirty, samePath } from './utils/workspace';
 import { useWorkspace } from './useWorkspace';
+import { useUpdates } from './useUpdates';
 import { Sidebar, FormulaType } from './components/Sidebar';
 import { NewConnectionModal } from './components/NewConnectionModal';
 import { SqlEditor } from './components/SqlEditor';
@@ -27,6 +28,7 @@ import { EditReview } from './components/EditReview';
 import { BackupDialog } from './components/BackupDialog';
 import { StructureView } from './components/StructureView';
 import { TableDesigner } from './components/TableDesigner';
+import { UpdateNotice } from './components/UpdateNotice';
 import {
   Play,
   Plus,
@@ -796,6 +798,8 @@ export function App() {
     return () => window.removeEventListener('keydown', listener, true);
   }, []);
 
+  const updates = useUpdates();
+
   const updateActiveTabSql = (sql: string) => {
     setTabs((prev) =>
       prev.map((t) => (t.id === activeTabId ? { ...t, sql } : t))
@@ -828,10 +832,13 @@ export function App() {
         onBackup={(mode, schema, connectionId) => setBackup({ mode, schema, connectionId })}
         isDemoLoading={isDemoLoading}
         connectingIds={connectingIds}
+        version={updates.version}
+        onCheckUpdates={updates.check}
       />
 
       {/* Main Workspace Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
+        <UpdateNotice updates={updates} />
         {/* Top Header / App Bar */}
         <header className="h-12 bg-zinc-900 border-b border-zinc-800 flex items-center justify-between px-4 shrink-0 select-none">
           {/* Logo & Brand */}
