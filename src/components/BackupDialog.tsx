@@ -166,7 +166,7 @@ export const BackupDialog: React.FC<Props> = ({ mode, connection, schema, onImpo
 
         <div className="flex-1 min-h-0 overflow-auto p-4 space-y-3 select-text">
           <div>
-            {isExport ? 'Base: ' : 'Se importará en: '}
+            {!isExport ? 'Se importará en: ' : connection.driver === 'postgres' ? 'Esquema: ' : 'Base: '}
             <strong className="text-emerald-300">{schema}</strong> · conexión{' '}
             <strong className="text-emerald-300">{connection.name}</strong>
           </div>

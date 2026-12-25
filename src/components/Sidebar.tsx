@@ -275,19 +275,17 @@ export const Sidebar: React.FC<Props> = ({
                               >
                                 <Plus className="w-3.5 h-3.5" />
                               </button>
-                              {conn.driver !== 'postgres' && (
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onBackup('export', schema.name, conn.id);
-                                  }}
-                                  title="Exportar respaldo (.sql)"
-                                  aria-label={`Exportar ${schema.name}`}
-                                  className="p-0.5 hover:text-emerald-400 transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                </button>
-                              )}
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onBackup('export', schema.name, conn.id);
+                                }}
+                                title="Exportar respaldo (.sql)"
+                                aria-label={`Exportar ${schema.name}`}
+                                className="p-0.5 hover:text-emerald-400 transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();

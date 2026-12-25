@@ -1,5 +1,7 @@
 //! Respaldos: exportar una base a `.sql` e importar un `.sql`.
 
+mod postgres;
+
 use crate::db::{DatabaseManager, Session, Work};
 use crate::models::DriverType;
 use crate::sql_split::{Splitter, Step};
@@ -879,9 +881,7 @@ fn export_work<'a>(
             match session {
                 Session::MySql(conn) => mysql_export(conn, &mut out, cancelled, &schema, &options).await?,
                 Session::Sqlite(conn) => sqlite_export(conn, &mut out, cancelled, &options).await?,
-                Session::Postgres(_) => {
-                    return Err("Exportar PostgreSQL todavía no está disponible.".to_string().into());
-                }
+                Session::Postgres(conn) => postgres::export(conn, &mut out, cancelled, &schema, &options).await?,
             }
             out.file.flush().await?;
             out.file.get_ref().sync_all().await?;
@@ -1016,6 +1016,9 @@ pub async fn inspect_sql(path: &Path, driver: DriverType) -> Result<SqlFileInfo,
                 let words = plain_words(&sql);
                 if words.first().is_some_and(|w| w.eq_ignore_ascii_case("DROP")) {
                     info.drops += 1;
+                }
+                if let Some(rest) = sql.split(postgres::REPLACE_MARK).nth(1).filter(|_| words[0] == "DO") {
+                    info.drops += rest.split_whitespace().next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(1);
                 }
                 if let Some(name) = other_database(&words, &driver)
                     && !info.databases.contains(&name)
