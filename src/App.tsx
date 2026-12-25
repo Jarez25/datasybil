@@ -9,6 +9,7 @@ import {
   HistoryEntry,
   QueryResult,
   QueryTab,
+  RoutineMetadata,
   SqlFile,
   SshHostKey,
   TabFile,
@@ -659,6 +660,21 @@ export function App() {
     }
   };
 
+  /** Abre en una pestaña el código o la llamada; nunca la ejecuta por su cuenta. */
+  const handleRoutine = async (what: 'code' | 'call', routine: RoutineMetadata, schema: string, connId: string) => {
+    try {
+      const sql = await invoke<string>('routine_script', {
+        id: connId,
+        sessionId: `rutina-${Date.now()}-${Math.random()}`,
+        routine: { schema, name: routine.name, kind: routine.kind, id: routine.id },
+        script: what,
+      });
+      openQueryTab(connId, what === 'code' ? routine.name : `${routine.name} (llamada)`, sql);
+    } catch (err) {
+      window.alert(String(err));
+    }
+  };
+
   const insertGeneralFormula = (snippet: string) => {
     setTabs((prev) =>
       prev.map((t) =>
@@ -830,6 +846,7 @@ export function App() {
         onShowStructure={(table, schema, connectionId) => setStructure({ schema, table: table.name, connectionId })}
         onDesign={(table, schema, connectionId) => setDesigning({ table, schema, connectionId })}
         onBackup={(mode, schema, connectionId) => setBackup({ mode, schema, connectionId })}
+        onRoutine={handleRoutine}
         isDemoLoading={isDemoLoading}
         connectingIds={connectingIds}
         version={updates.version}

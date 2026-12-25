@@ -59,9 +59,21 @@ pub struct TableMetadata {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoutineMetadata {
+    pub name: String,
+    pub kind: String, // "FUNCTION" or "PROCEDURE"
+    /// Vacío en MySQL, donde no hay dos con el mismo nombre.
+    pub arguments: String,
+    pub returns: Option<String>,
+    /// `oid` en PostgreSQL.
+    pub id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SchemaMetadata {
     pub name: String,
     pub tables: Vec<TableMetadata>,
+    pub routines: Vec<RoutineMetadata>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

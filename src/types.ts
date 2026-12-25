@@ -50,9 +50,19 @@ export interface TableMetadata {
   row_count_estimate?: number;
 }
 
+export interface RoutineMetadata {
+  name: string;
+  kind: 'FUNCTION' | 'PROCEDURE';
+  /** Vacío en MySQL, donde no hay dos con el mismo nombre. */
+  arguments: string;
+  returns: string | null;
+  id: string | null;
+}
+
 export interface SchemaMetadata {
   name: string;
   tables: TableMetadata[];
+  routines: RoutineMetadata[];
 }
 
 export interface DatabaseMetadata {

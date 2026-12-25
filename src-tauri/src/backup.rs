@@ -232,7 +232,7 @@ fn cell(row: &TextRow, index: usize) -> String {
 
 /// Quita `DEFINER=...`: ese usuario puede no existir donde se restaure, y
 /// asignarlo exige permisos de administrador. Queda como dueño quien importa.
-fn without_definer(sql: &str) -> String {
+pub(crate) fn without_definer(sql: &str) -> String {
     let Some(at) = sql.find("DEFINER=").filter(|at| *at < 80) else {
         return sql.to_string();
     };
@@ -268,7 +268,7 @@ fn without_definer(sql: &str) -> String {
 }
 
 /// Rutinas y triggers llevan `;` dentro: se elige un delimitador que no usen.
-fn delimited(sql: &str) -> String {
+pub(crate) fn delimited(sql: &str) -> String {
     let mark = [";;", "$$", "//", "~~", "||", "@@@@"]
         .into_iter()
         .find(|m| !sql.contains(m))

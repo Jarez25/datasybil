@@ -1,6 +1,6 @@
 use crate::models::{
     ColumnInfo, ColumnMetadata, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult,
-    SchemaMetadata, SqlValidationResult, TableMetadata,
+    RoutineMetadata, SchemaMetadata, SqlValidationResult, TableMetadata,
 };
 use crate::ssh::Tunnel;
 use futures_util::TryStreamExt;
@@ -101,6 +101,24 @@ impl Default for DatabaseManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Rutinas por esquema, de una consulta `esquema, nombre, tipo, argumentos,
+/// resultado, id`. Si falla, el explorador muestra solo las tablas.
+macro_rules! routines_by_schema {
+    ($pool:expr, $sql:expr) => {{
+        let mut map: HashMap<String, Vec<RoutineMetadata>> = HashMap::new();
+        for row in sqlx::query($sql).fetch_all($pool).await.unwrap_or_default() {
+            map.entry(row.try_get(0).unwrap_or_default()).or_default().push(RoutineMetadata {
+                name: row.try_get(1).unwrap_or_default(),
+                kind: row.try_get(2).unwrap_or_default(),
+                arguments: row.try_get(3).unwrap_or_default(),
+                returns: row.try_get::<Option<String>, _>(4).ok().flatten().filter(|r| !r.is_empty()),
+                id: row.try_get::<Option<String>, _>(5).ok().flatten(),
+            });
+        }
+        map
+    }};
 }
 
 impl DatabaseManager {
@@ -267,6 +285,7 @@ impl DatabaseManager {
                     schemas: vec![SchemaMetadata {
                         name: "main".to_string(),
                         tables,
+                        routines: Vec::new(),
                     }],
                 })
             }
@@ -389,9 +408,10 @@ impl DatabaseManager {
                     }
                 }
 
+                let mut routines = routines_by_schema!(pool, crate::routines::POSTGRES_LIST);
                 let mut schemas: Vec<SchemaMetadata> = schema_map
                     .into_iter()
-                    .map(|(name, tables)| SchemaMetadata { name, tables })
+                    .map(|(name, tables)| SchemaMetadata { routines: routines.remove(&name).unwrap_or_default(), name, tables })
                     .collect();
 
                 schemas.sort_by(|a, b| a.name.cmp(&b.name));
@@ -525,9 +545,10 @@ impl DatabaseManager {
                     }
                 }
 
+                let mut routines = routines_by_schema!(pool, crate::routines::MYSQL_LIST);
                 let mut schemas: Vec<SchemaMetadata> = schema_map
                     .into_iter()
-                    .map(|(name, tables)| SchemaMetadata { name, tables })
+                    .map(|(name, tables)| SchemaMetadata { routines: routines.remove(&name).unwrap_or_default(), name, tables })
                     .collect();
 
                 schemas.sort_by(|a, b| a.name.cmp(&b.name));

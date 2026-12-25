@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ConnectionConfig, DatabaseMetadata, TableMetadata } from '../types';
+import { ConnectionConfig, DatabaseMetadata, RoutineMetadata, TableMetadata } from '../types';
 import {
   Database,
   Plus,
@@ -24,6 +24,8 @@ import {
   Download,
   Upload,
   ListTree,
+  SquareFunction,
+  Workflow,
 } from 'lucide-react';
 
 export type FormulaType = 'select' | 'count' | 'latest' | 'describe' | 'insert';
@@ -49,6 +51,7 @@ interface Props {
   /** Sin tabla, para crear una nueva. */
   onDesign: (tableName: string | undefined, schemaName: string, connectionId: string) => void;
   onBackup: (mode: 'export' | 'import', schemaName: string, connectionId: string) => void;
+  onRoutine: (what: 'code' | 'call', routine: RoutineMetadata, schemaName: string, connectionId: string) => void;
   isDemoLoading: boolean;
   connectingIds?: Record<string, boolean>;
   version: string;
@@ -70,6 +73,7 @@ export const Sidebar: React.FC<Props> = ({
   onShowStructure,
   onDesign,
   onBackup,
+  onRoutine,
   isDemoLoading,
   connectingIds = {},
   version,
@@ -77,6 +81,7 @@ export const Sidebar: React.FC<Props> = ({
 }) => {
   const [expandedConnections, setExpandedConnections] = useState<Record<string, boolean>>({});
   const [expandedSchemas, setExpandedSchemas] = useState<Record<string, boolean>>({});
+  const [expandedRoutines, setExpandedRoutines] = useState<Record<string, boolean>>({});
   const [expandedTables, setExpandedTables] = useState<Record<string, boolean>>({});
   const [openMenuTableKey, setOpenMenuTableKey] = useState<string | null>(null);
 
@@ -488,6 +493,74 @@ export const Sidebar: React.FC<Props> = ({
                                     </div>
                                   );
                                 })
+                              )}
+
+                              {/* Routines */}
+                              {schema.routines.length > 0 && (
+                                <div>
+                                  <div
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setExpandedRoutines((prev) => ({ ...prev, [schemaKey]: !prev[schemaKey] }));
+                                    }}
+                                    className="flex items-center gap-1.5 px-2 py-1 rounded hover:bg-zinc-900 cursor-pointer text-zinc-400 hover:text-zinc-200"
+                                  >
+                                    {expandedRoutines[schemaKey] ? (
+                                      <ChevronDown className="w-3 h-3 text-zinc-600 shrink-0" />
+                                    ) : (
+                                      <ChevronRight className="w-3 h-3 text-zinc-600 shrink-0" />
+                                    )}
+                                    <SquareFunction className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+                                    <span>Procedimientos y funciones ({schema.routines.length})</span>
+                                  </div>
+                                  {expandedRoutines[schemaKey] &&
+                                    schema.routines.map((routine) => {
+                                      const isFunction = routine.kind === 'FUNCTION';
+                                      const Icon = isFunction ? SquareFunction : Workflow;
+                                      const label = routine.id ? `${routine.name}(${routine.arguments})` : routine.name;
+                                      return (
+                                        <div
+                                          key={`${routine.kind}-${routine.id ?? routine.name}`}
+                                          onDoubleClick={() => onRoutine('code', routine, schema.name, conn.id)}
+                                          title={`${isFunction ? 'Función' : 'Procedimiento'} ${label}${
+                                            isFunction && routine.returns ? ` → ${routine.returns}` : ''
+                                          }\nDoble clic para ver su código`}
+                                          className="flex items-center justify-between pl-6 pr-2 py-1 rounded hover:bg-zinc-900 cursor-pointer text-zinc-300 hover:text-zinc-100 group"
+                                        >
+                                          <div className="flex items-center gap-1.5 min-w-0">
+                                            <Icon
+                                              className={`w-3.5 h-3.5 shrink-0 ${isFunction ? 'text-teal-400' : 'text-orange-400'}`}
+                                            />
+                                            <span className="truncate font-mono">{label}</span>
+                                          </div>
+                                          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition shrink-0">
+                                            <button
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                onRoutine('call', routine, schema.name, conn.id);
+                                              }}
+                                              title="Preparar la llamada (no la ejecuta)"
+                                              aria-label={`Preparar la llamada a ${routine.name}`}
+                                              className="p-0.5 hover:text-emerald-400 transition"
+                                            >
+                                              <PlayCircle className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                onRoutine('code', routine, schema.name, conn.id);
+                                              }}
+                                              title="Ver o modificar el código"
+                                              aria-label={`Código de ${routine.name}`}
+                                              className="p-0.5 hover:text-amber-400 transition"
+                                            >
+                                              <FileCode className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        </div>
+                                      );
+                                    })}
+                                </div>
                               )}
                             </div>
                           )}

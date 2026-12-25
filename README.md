@@ -71,6 +71,7 @@ Más información en la [página de DataSybil](https://landing-nu-three-87.verce
 ### 5. 🔍 Explorador de Esquemas y Fórmulas Rápidas
 * **Árbol jerárquico:** Conexión → Base de datos / Esquema → Tablas / Vistas → Columnas con tipos y llave primaria (`PK`).
 * **Insignias de recuento de filas:** Muestra la cantidad aproximada o real de líneas por tabla en el árbol (ej. `~1.5k filas`).
+* **Procedimientos y funciones** (MySQL y PostgreSQL): muestra su código para verlo o modificarlo y prepara la llamada con sus parámetros, sin ejecutarla.
 * **Menú de Fórmulas por Tabla (`...`):**
   * 🔢 **Contar líneas:** `SELECT COUNT(*) AS total_lineas FROM ...;`
   * 📋 **Primeras 100 líneas:** `SELECT * FROM ... LIMIT 100;`

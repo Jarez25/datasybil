@@ -5,6 +5,7 @@ pub mod edit;
 pub mod export;
 pub mod history;
 pub mod models;
+pub mod routines;
 pub mod sql_file;
 pub mod sql_split;
 pub mod ssh;
@@ -19,6 +20,7 @@ use designer::{Design, Plan};
 use edit::{ApplyResult, Change, EditColumn, EditSource};
 use history::HistoryEntry;
 use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult, SshConfig};
+use routines::{Routine, Script};
 use serde_json::Value;
 use sql_file::SqlFile;
 use ssh::{HostKey, KnownHosts};
@@ -331,6 +333,17 @@ async fn table_structure(
 }
 
 #[tauri::command]
+async fn routine_script(
+    id: String,
+    session_id: String,
+    routine: Routine,
+    script: Script,
+    manager: State<'_, DatabaseManager>,
+) -> Result<String, String> {
+    manager.routine_script(&id, &session_id, routine, script).await
+}
+
+#[tauri::command]
 async fn load_design(
     id: String,
     session_id: String,
@@ -515,6 +528,7 @@ pub fn run() {
             export_backup,
             import_sql,
             table_structure,
+            routine_script,
             load_design,
             plan_design,
             apply_design,
