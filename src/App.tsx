@@ -9,11 +9,15 @@ import {
   HistoryEntry,
   QueryResult,
   QueryTab,
+  SqlFile,
   SshHostKey,
+  TabFile,
   TableMetadata,
 } from './types';
 import { extractStatements } from './utils/sqlParser';
 import { countEdits, noEdits, toChanges } from './utils/edits';
+import { fileName, isDirty, samePath } from './utils/workspace';
+import { useWorkspace } from './useWorkspace';
 import { Sidebar, FormulaType } from './components/Sidebar';
 import { NewConnectionModal } from './components/NewConnectionModal';
 import { SqlEditor } from './components/SqlEditor';
@@ -37,6 +41,9 @@ import {
   ChevronDown,
   Square,
   History as HistoryIcon,
+  FolderOpen,
+  Save,
+  SaveAll,
 } from 'lucide-react';
 import './App.css';
 
@@ -92,6 +99,9 @@ export function App() {
   tabsRef.current = tabs;
   const connectionsRef = useRef(connections);
   connectionsRef.current = connections;
+
+  const workspaceReady = useWorkspace(tabs, activeTabId, setTabs, setActiveTabId);
+  const savingFiles = useRef(new Set<string>());
 
   const updateTab = (tabId: string, changes: Partial<QueryTab>) =>
     setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, ...changes } : t)));
@@ -564,6 +574,7 @@ export function App() {
       current &&
       !current.isExecuting &&
       countEdits(current.edits) === 0 &&
+      !current.file &&
       current.generatedSql !== undefined &&
       current.generatedSql === current.sql &&
       current.connectionId === connId;
@@ -675,7 +686,11 @@ export function App() {
   const handleCloseTab = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (tabs.length === 1) return;
-    if (blockedByEdits(tabs.find((t) => t.id === id))) return;
+    const closing = tabs.find((t) => t.id === id);
+    if (blockedByEdits(closing)) return;
+    if (closing && isDirty(closing) && !window.confirm(`«${closing.title}» tiene cambios sin guardar. ¿Cerrar y perderlos?`)) {
+      return;
+    }
     // Cierra su sesión: el servidor revierte lo que no se confirmó.
     invoke('close_session', { sessionId: id }).catch(() => undefined);
     const remaining = tabs.filter((t) => t.id !== id);
@@ -684,6 +699,102 @@ export function App() {
       setActiveTabId(remaining[remaining.length - 1].id);
     }
   };
+
+  const handleOpenFile = async () => {
+    try {
+      const path = await invoke<string | null>('pick_sql_file');
+      if (!path) return;
+      const isOpen = (t: QueryTab) => !!t.file && samePath(t.file.path, path);
+      const opened = tabsRef.current.find(isOpen);
+      if (opened) {
+        setActiveTabId(opened.id);
+        return;
+      }
+      const { sql, ...version } = await invoke<SqlFile>('open_sql_file', { path });
+      const id = `tab-${Date.now()}`;
+      setTabs((prev) => [
+        ...prev,
+        {
+          id,
+          title: fileName(path),
+          sql,
+          file: { path, ...version },
+          savedSql: sql,
+          connectionId: activeConnectionId,
+          result: null,
+          isExecuting: false,
+          error: null,
+        },
+      ]);
+      setActiveTabId(id);
+    } catch (err) {
+      window.alert(String(err));
+    }
+  };
+
+  /** Guarda la pestaña en su archivo; si no tiene o es «guardar como», lo pide. */
+  const handleSaveFile = async (tabId: string, saveAs = false) => {
+    const tab = tabsRef.current.find((t) => t.id === tabId);
+    if (!tab || savingFiles.current.has(tabId)) return;
+    savingFiles.current.add(tabId);
+    try {
+      let file: TabFile | undefined = tab.file;
+      let expected = file?.stamp ?? null;
+      if (saveAs || !file) {
+        const defaultFilename = /\.sql$/i.test(tab.title) ? tab.title : `${tab.title.replace(/[\\/:*?"<>|]/g, '_')}.sql`;
+        const path = await invoke<string | null>('pick_save_path', { defaultFilename });
+        if (!path) return;
+        if (tabsRef.current.some((t) => t.id !== tabId && t.file && samePath(t.file.path, path))) {
+          throw `${path} está abierto en otra pestaña. Ciérrala antes o elige otro nombre.`;
+        }
+        file = { path, stamp: '', bom: file?.bom ?? false, crlf: file?.crlf ?? false };
+        // El diálogo ya preguntó si se reemplaza.
+        expected = null;
+      }
+      const { path, bom, crlf } = file;
+      const sql = tabsRef.current.find((t) => t.id === tabId)?.sql;
+      if (sql === undefined) return;
+      const write = (version: string | null) =>
+        invoke<string | null>('save_sql_file', { path, sql, bom, crlf, expected: version });
+      let stamp = await write(expected);
+      if (stamp === null) {
+        const overwrite = window.confirm(
+          `Otro programa cambió ${path} desde que lo abriste.\n\n¿Reemplazarlo con el texto de esta pestaña?`
+        );
+        if (!overwrite) return;
+        stamp = await write(null);
+      }
+      updateTab(tabId, {
+        file: { path, stamp: stamp ?? '', bom, crlf },
+        savedSql: sql,
+        title: fileName(path),
+        generatedSql: undefined,
+      });
+    } catch (err) {
+      window.alert(String(err));
+    } finally {
+      savingFiles.current.delete(tabId);
+    }
+  };
+
+  const dialogOpen = isNewConnModalOpen || !!(editingConnection || designing || review || backup || structure);
+  const shortcut = (e: KeyboardEvent) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key !== 's' && (key !== 'o' || e.shiftKey)) return;
+    // También evita el «guardar página» del navegador.
+    e.preventDefault();
+    if (dialogOpen || !workspaceReady || e.repeat) return;
+    if (key === 'o') void handleOpenFile();
+    else void handleSaveFile(activeTabId, e.shiftKey);
+  };
+  const shortcutRef = useRef(shortcut);
+  shortcutRef.current = shortcut;
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => shortcutRef.current(e);
+    window.addEventListener('keydown', listener, true);
+    return () => window.removeEventListener('keydown', listener, true);
+  }, []);
 
   const updateActiveTabSql = (sql: string) => {
     setTabs((prev) =>
@@ -913,6 +1024,7 @@ export function App() {
             return (
               <div
                 key={tab.id}
+                title={tab.file?.path}
                 onClick={() => setActiveTabId(tab.id)}
                 className={`group flex items-center gap-2 px-3 py-1.5 text-xs rounded-t-md cursor-pointer border-t-2 transition ${
                   isActive
@@ -922,6 +1034,14 @@ export function App() {
               >
                 <TableIcon className="w-3.5 h-3.5 text-zinc-500 group-hover:text-zinc-400" />
                 <span className="truncate max-w-[130px]">{tab.title}</span>
+                {isDirty(tab) && (
+                  <span
+                    role="img"
+                    aria-label="Cambios sin guardar"
+                    title="Cambios sin guardar en el archivo"
+                    className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                  />
+                )}
                 {tabs.length > 1 && (
                   <button
                     onClick={(e) => handleCloseTab(tab.id, e)}
@@ -941,13 +1061,38 @@ export function App() {
           >
             <Plus className="w-4 h-4" />
           </button>
+
+          <div className="ml-auto sticky -right-2 flex gap-1 bg-zinc-950 pl-2 pr-2">
+            {[
+              { label: 'Abrir archivo .sql (Ctrl + O)', Icon: FolderOpen, run: () => handleOpenFile() },
+              { label: 'Guardar en archivo .sql (Ctrl + S)', Icon: Save, run: () => handleSaveFile(activeTab.id) },
+              {
+                label: 'Guardar como… (Ctrl + Mayús + S)',
+                Icon: SaveAll,
+                run: () => handleSaveFile(activeTab.id, true),
+              },
+            ].map(({ label, Icon, run }) => (
+              <button
+                key={label}
+                onClick={run}
+                disabled={!workspaceReady}
+                title={label}
+                aria-label={label}
+                className="p-1 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 rounded transition"
+              >
+                <Icon className="w-4 h-4" />
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Split Container: Upper Monaco Editor / Lower Results Grid */}
         <div className="flex-1 flex flex-col min-h-0">
           {/* Upper Section: Monaco SQL Editor */}
           <div className="h-1/2 min-h-[160px] border-b border-zinc-800 flex flex-col">
-            <SqlEditor
+            {workspaceReady && <SqlEditor
+              tabId={activeTab.id}
+              tabIds={tabs.map((t) => t.id)}
               value={activeTab.sql}
               onChange={updateActiveTabSql}
               onExecute={(queryToRun) => handleExecuteQuery(undefined, queryToRun)}
@@ -955,7 +1100,7 @@ export function App() {
               isExecuting={activeTab.isExecuting}
               metadata={(activeConnectionId && metadataMap[activeConnectionId]) || null}
               driver={connections.find((c) => c.id === activeConnectionId)?.driver ?? null}
-            />
+            />}
           </div>
 
           {/* Lower Section: Tabs for Results & Messages */}
@@ -1023,7 +1168,7 @@ export function App() {
               {bottomTab === 'results' ? (
                 <ResultsGrid
                   result={activeTab.result}
-                  tableName={activeTab.title}
+                  tableName={activeTab.title.replace(/\.sql$/i, '')}
                   resultKey={activeTab.resultKey}
                   editing={
                     activeTab.resultSource && {

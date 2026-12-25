@@ -35,7 +35,7 @@ pub fn open_history(app: &AppHandle) -> Result<History, String> {
 }
 
 /// Sentencias que llevan una contraseña escrita: no se guardan en disco.
-fn has_credentials(sql: &str) -> bool {
+pub(crate) fn has_credentials(sql: &str) -> bool {
     let upper = sql.to_uppercase();
     let words: Vec<&str> = upper
         .split(|c: char| !c.is_alphanumeric() && c != '_')

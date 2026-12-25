@@ -6,6 +6,9 @@ import { DatabaseMetadata, DriverType } from '../types';
 import { Play } from 'lucide-react';
 
 interface Props {
+  tabId: string;
+  /** Pestañas abiertas: cada una tiene su propio deshacer y cursor. */
+  tabIds: string[];
   value: string;
   onChange: (value: string) => void;
   onExecute: (queryToRun?: string) => void;
@@ -16,6 +19,8 @@ interface Props {
 }
 
 export const SqlEditor: React.FC<Props> = ({
+  tabId,
+  tabIds,
   value,
   onChange,
   onExecute,
@@ -131,6 +136,15 @@ export const SqlEditor: React.FC<Props> = ({
     const provider = createSqlCompletionProvider(monaco, () => metadataRef.current);
     monaco.languages.registerCompletionItemProvider('sql', provider);
 
+    // El texto de las pestañas usa siempre `\n`; Monaco, vacío, elige el de Windows.
+    const useLf = () => editor.getModel()?.setEOL(monaco.editor.EndOfLineSequence.LF);
+    useLf();
+    editor.onDidChangeModel(() => {
+      useLf();
+      // Las marcas se fueron con el texto anterior.
+      decorationsRef.current = [];
+    });
+
     // Command: Ctrl+Enter / Cmd+Enter runs selected or current statement
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       onExecuteRef.current(getQueryToRun());
@@ -160,6 +174,8 @@ export const SqlEditor: React.FC<Props> = ({
       // Con la palabra ya completa, Enter también salta de línea.
       acceptSuggestionOnEnter: 'smart',
       tabSize: 2,
+      // Sin palabras sueltas de las otras pestañas.
+      wordBasedSuggestions: 'currentDocument',
     });
 
     // Initial decoration
@@ -168,7 +184,16 @@ export const SqlEditor: React.FC<Props> = ({
 
   useEffect(() => {
     updateStatementDecoration();
-  }, [value, driver]);
+  }, [tabId, value, driver]);
+
+  const openTabs = tabIds.join(' ');
+  useEffect(() => {
+    const open = new Set(openTabs.split(' ').map((id) => `/${id}`));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    monacoRef.current?.editor.getModels().forEach((model: any) => {
+      if (!open.has(model.uri.path) && model !== editorRef.current?.getModel()) model.dispose();
+    });
+  }, [openTabs]);
 
   return (
     <div className="w-full h-full relative overflow-hidden bg-[#1e1e1e] flex flex-col">
@@ -176,6 +201,7 @@ export const SqlEditor: React.FC<Props> = ({
         <Editor
           height="100%"
           defaultLanguage="sql"
+          path={tabId}
           theme="vs-dark"
           value={value}
           onChange={(val) => onChange(val || '')}

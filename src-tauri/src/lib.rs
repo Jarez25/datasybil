@@ -5,10 +5,12 @@ pub mod edit;
 pub mod export;
 pub mod history;
 pub mod models;
+pub mod sql_file;
 pub mod sql_split;
 pub mod ssh;
 pub mod storage;
 pub mod structure;
+pub mod workspace;
 
 use backup::{ExportOptions, ExportSummary, ImportSummary, Progress, SqlFileInfo};
 use db::DatabaseManager;
@@ -17,12 +19,14 @@ use edit::{ApplyResult, Change, EditColumn, EditSource};
 use history::HistoryEntry;
 use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult, SshConfig};
 use serde_json::Value;
+use sql_file::SqlFile;
 use ssh::{HostKey, KnownHosts};
 use std::path::Path;
 use std::sync::Arc;
 use structure::TableStructure;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
+use workspace::{Loaded, Owner, Workspace};
 
 #[tauri::command]
 async fn get_saved_connections(app: AppHandle) -> Result<Vec<ConnectionConfig>, String> {
@@ -229,6 +233,49 @@ async fn pick_sql_file() -> Option<String> {
 }
 
 #[tauri::command]
+async fn pick_save_path(default_filename: String) -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Guardar consulta como...")
+        .set_file_name(default_filename)
+        .add_filter("Archivo SQL (*.sql)", &["sql"])
+        .add_filter("Todos los archivos (*.*)", &["*"])
+        .save_file()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn open_sql_file(path: String) -> Result<SqlFile, String> {
+    sql_file::open(Path::new(&path)).await
+}
+
+/// `None`: el archivo cambió desde `expected` y no se tocó.
+#[tauri::command]
+async fn save_sql_file(
+    path: String,
+    sql: String,
+    bom: bool,
+    crlf: bool,
+    expected: Option<String>,
+) -> Result<Option<String>, String> {
+    sql_file::save(Path::new(&path), &sql, bom, crlf, expected.as_deref()).await
+}
+
+#[tauri::command]
+async fn load_workspace(app: AppHandle, owner: State<'_, Owner>) -> Result<Loaded, String> {
+    workspace::load(&app, &owner).await
+}
+
+#[tauri::command]
+async fn save_workspace(
+    app: AppHandle,
+    owner: State<'_, Owner>,
+    workspace: Workspace,
+) -> Result<Vec<String>, String> {
+    workspace::save(&app, &owner, workspace).await
+}
+
+#[tauri::command]
 async fn inspect_sql(path: String, driver: DriverType) -> Result<SqlFileInfo, String> {
     backup::inspect_sql(Path::new(&path), driver).await
 }
@@ -417,6 +464,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(db_manager)
+        .manage(Owner::default())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             get_saved_connections,
@@ -439,6 +487,11 @@ pub fn run() {
             clear_history,
             pick_backup_path,
             pick_sql_file,
+            pick_save_path,
+            open_sql_file,
+            save_sql_file,
+            load_workspace,
+            save_workspace,
             inspect_sql,
             export_backup,
             import_sql,

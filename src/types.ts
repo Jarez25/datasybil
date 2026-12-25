@@ -149,6 +149,35 @@ export interface HistoryEntry {
   summary: string;
 }
 
+/** Archivo .sql de una pestaña (mismos campos que en Rust). */
+export interface TabFile {
+  path: string;
+  stamp: string;
+  bom: boolean;
+  crlf: boolean;
+}
+
+/** Lo que devuelve `open_sql_file`. */
+export interface SqlFile extends Omit<TabFile, 'path'> {
+  sql: string;
+}
+
+export interface SavedTab {
+  id: string;
+  title: string;
+  /** `null`: llevaba una contraseña y no se guardó. */
+  sql: string | null;
+  connection_id: string | null;
+  generated: boolean;
+  file: TabFile | null;
+  dirty: boolean;
+}
+
+export interface Workspace {
+  active: string;
+  tabs: SavedTab[];
+}
+
 export interface QueryTab {
   id: string;
   title: string;
@@ -161,6 +190,9 @@ export interface QueryTab {
   messages?: string[];
   /** SQL generado al abrir una tabla: si no se edita, la pestaña se reutiliza. */
   generatedSql?: string;
+  file?: TabFile;
+  /** Contenido de `file`; sin él, la pestaña cuenta como modificada. */
+  savedSql?: string;
   /** Cambia en cada ejecución, no al refrescar tras aplicar cambios. */
   resultKey?: number;
   resultSource?: EditSource;
