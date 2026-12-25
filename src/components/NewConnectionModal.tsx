@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { DriverType, ConnectionConfig } from '../types';
 import { Database, X, Check, AlertCircle } from 'lucide-react';
@@ -7,28 +7,45 @@ interface Props {
   isOpen: boolean;
   onClose: () => void;
   onConnect: (config: ConnectionConfig) => Promise<void>;
+  /** Conexión guardada que se edita; sin ella se crea una nueva. */
+  initial?: ConnectionConfig;
+  isConnected?: boolean;
+  onSaveOnly?: (config: ConnectionConfig) => Promise<void>;
 }
 
-export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect }) => {
-  const [driver, setDriver] = useState<DriverType>('postgres');
-  const [name, setName] = useState('');
-  const [host, setHost] = useState('localhost');
-  const [port, setPort] = useState(5432);
-  const [database, setDatabase] = useState('postgres');
-  const [username, setUsername] = useState('postgres');
+export const NewConnectionModal: React.FC<Props> = ({
+  isOpen,
+  onClose,
+  onConnect,
+  initial,
+  isConnected,
+  onSaveOnly,
+}) => {
+  const [driver, setDriver] = useState<DriverType>(initial?.driver ?? 'postgres');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [host, setHost] = useState(initial?.host ?? 'localhost');
+  const [port, setPort] = useState(initial?.port ?? (initial?.driver === 'mysql' ? 3306 : 5432));
+  const [database, setDatabase] = useState(initial ? initial.database ?? '' : 'postgres');
+  const [username, setUsername] = useState(initial ? initial.username ?? '' : 'postgres');
   const [password, setPassword] = useState('');
-  const [filePath, setFilePath] = useState('');
-  const [sslMode, setSslMode] = useState('prefer');
+  const [filePath, setFilePath] = useState(initial?.file_path ?? '');
+  const [sslMode, setSslMode] = useState(initial?.ssl_mode ?? 'prefer');
   const [createIfMissing, setCreateIfMissing] = useState(false);
-  const [useSsh, setUseSsh] = useState(false);
-  const [sshHost, setSshHost] = useState('');
-  const [sshPort, setSshPort] = useState(22);
-  const [sshUser, setSshUser] = useState('');
-  const [sshAuth, setSshAuth] = useState<'password' | 'key'>('password');
-  const [sshKeyPath, setSshKeyPath] = useState('');
+  const [useSsh, setUseSsh] = useState(!!initial?.ssh);
+  const [sshHost, setSshHost] = useState(initial?.ssh?.host ?? '');
+  const [sshPort, setSshPort] = useState(initial?.ssh?.port ?? 22);
+  const [sshUser, setSshUser] = useState(initial?.ssh?.username ?? '');
+  const [sshAuth, setSshAuth] = useState<'password' | 'key'>(initial?.ssh?.key_path ? 'key' : 'password');
+  const [sshKeyPath, setSshKeyPath] = useState(initial?.ssh?.key_path ?? '');
   const [sshPassword, setSshPassword] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const errorRef = useRef<HTMLDivElement>(null);
+  // El formulario puede estar desplazado y el aviso sale arriba.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ block: 'center' });
+  }, [error]);
 
   if (!isOpen) return null;
 
@@ -58,19 +75,23 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // La clave SSH guardada solo sirve si se entra igual que antes.
+  const keepsSshSecret =
+    !!initial?.ssh && (initial.ssh.key_path ?? '') === (sshAuth === 'key' ? sshKeyPath.trim() : '');
+
+  const submit = async (action: (config: ConnectionConfig) => Promise<void>) => {
     setIsSubmitting(true);
     setError(null);
 
     const config: ConnectionConfig = {
-      id: `conn-${Date.now()}`,
+      id: initial?.id ?? `conn-${Date.now()}`,
       name: name || `${driver.toUpperCase()} Connection`,
       driver,
       host: driver !== 'sqlite' ? host : undefined,
       port: driver !== 'sqlite' ? port : undefined,
       username: driver !== 'sqlite' ? username : undefined,
-      password: driver !== 'sqlite' ? password : undefined,
+      // Al editar, vacía significa conservar la guardada.
+      password: driver !== 'sqlite' ? password || (initial ? undefined : '') : undefined,
       database: driver !== 'sqlite' ? database : undefined,
       file_path: driver === 'sqlite' ? filePath : undefined,
       ssl_mode: driver === 'postgres' ? sslMode : undefined,
@@ -81,20 +102,25 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
               port: sshPort,
               username: sshUser.trim(),
               key_path: sshAuth === 'key' ? sshKeyPath.trim() : undefined,
-              password: sshPassword,
+              password: sshPassword || (keepsSshSecret ? undefined : ''),
             }
           : undefined,
       create_if_missing: driver === 'sqlite' ? createIfMissing : undefined,
     };
 
     try {
-      await onConnect(config);
+      await action(config);
       onClose();
     } catch (err: unknown) {
       setError(typeof err === 'string' ? err : (err as Error)?.message || 'Failed to connect');
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submit(onConnect);
   };
 
   return (
@@ -104,7 +130,7 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-800 bg-zinc-900/50">
           <div className="flex items-center gap-2">
             <Database className="w-5 h-5 text-emerald-400" />
-            <h2 className="text-lg font-semibold tracking-tight">Nueva Conexión de Base de Datos</h2>
+            <h2 className="text-lg font-semibold tracking-tight">{initial ? 'Editar Conexión' : 'Nueva Conexión de Base de Datos'}</h2>
           </div>
           <button
             onClick={onClose}
@@ -117,10 +143,16 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
         {/* Modal Body */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
-            <div className="flex items-start gap-2 p-3 bg-red-950/60 border border-red-800 rounded-lg text-sm text-red-200">
+            <div ref={errorRef} role="alert" className="flex items-start gap-2 p-3 bg-red-950/60 border border-red-800 rounded-lg text-sm text-red-200">
               <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-red-400" />
               <span>{error}</span>
             </div>
+          )}
+
+          {isConnected && (
+            <p className="text-xs text-amber-300/90">
+              Está conectada: al guardar se abren sesiones nuevas y se descartan las transacciones sin confirmar.
+            </p>
           )}
 
           {/* Motor Selector */}
@@ -133,8 +165,9 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
                 <button
                   type="button"
                   key={d}
+                  disabled={!!initial && d !== driver}
                   onClick={() => handleDriverChange(d)}
-                  className={`py-2 px-3 rounded-lg text-sm font-medium border text-center transition capitalize ${
+                  className={`py-2 px-3 rounded-lg text-sm font-medium border text-center transition capitalize disabled:opacity-40 disabled:pointer-events-none ${
                     driver === d
                       ? 'border-emerald-500 bg-emerald-500/10 text-emerald-300 font-semibold shadow-sm'
                       : 'border-zinc-800 bg-zinc-800/40 text-zinc-300 hover:bg-zinc-800'
@@ -235,7 +268,7 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••"
+                    placeholder={initial ? 'Sin cambios' : '••••••••'}
                     className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -359,6 +392,7 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
                         type="password"
                         value={sshPassword}
                         onChange={(e) => setSshPassword(e.target.value)}
+                        placeholder={keepsSshSecret ? 'Sin cambios' : undefined}
                         className="w-full px-3 py-2 bg-zinc-950 border border-zinc-800 rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-emerald-500"
                       />
                     </div>
@@ -377,6 +411,18 @@ export const NewConnectionModal: React.FC<Props> = ({ isOpen, onClose, onConnect
             >
               Cancelar
             </button>
+            {onSaveOnly && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  if (e.currentTarget.form?.reportValidity()) void submit(onSaveOnly);
+                }}
+                disabled={isSubmitting}
+                className="px-4 py-2 text-sm text-zinc-200 bg-zinc-800 hover:bg-zinc-700 rounded-lg transition disabled:opacity-50"
+              >
+                Guardar sin conectar
+              </button>
+            )}
             <button
               type="submit"
               disabled={isSubmitting}

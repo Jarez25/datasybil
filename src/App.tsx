@@ -43,6 +43,7 @@ export function App() {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [metadataMap, setMetadataMap] = useState<Record<string, DatabaseMetadata>>({});
   const [isNewConnModalOpen, setIsNewConnModalOpen] = useState(false);
+  const [editingConnection, setEditingConnection] = useState<ConnectionConfig | null>(null);
   const [isDemoLoading, setIsDemoLoading] = useState(false);
   const [isFormulasDropdownOpen, setIsFormulasDropdownOpen] = useState(false);
   const [activeCursorQuery, setActiveCursorQuery] = useState<string>('');
@@ -256,6 +257,48 @@ export function App() {
     }
   };
 
+  /** Las contraseñas ya están en el almacén seguro: no se guardan en la interfaz. */
+  const rememberConnection = (config: ConnectionConfig) => {
+    const clean: ConnectionConfig = {
+      ...config,
+      password: undefined,
+      ssh: config.ssh && { ...config.ssh, password: undefined },
+    };
+    setConnections((prev) =>
+      prev.some((c) => c.id === clean.id) ? prev.map((c) => (c.id === clean.id ? clean : c)) : [...prev, clean]
+    );
+  };
+
+  const forgetMetadata = (id: string) =>
+    setMetadataMap((prev) => {
+      const copy = { ...prev };
+      delete copy[id];
+      return copy;
+    });
+
+  /** Si la conexión nueva falla, la guardada y sus sesiones siguen como estaban. */
+  const handleSaveEdited = async (config: ConnectionConfig, connect: boolean) => {
+    if (connect) await connectDb(config);
+    try {
+      await invoke('save_connection', { config });
+    } catch (err) {
+      if (connect) {
+        await invoke('disconnect_db', { id: config.id }).catch(() => undefined);
+        forgetMetadata(config.id);
+      }
+      throw err;
+    }
+    rememberConnection(config);
+    if (connect) {
+      const meta: DatabaseMetadata = await invoke('get_schema_metadata', { id: config.id });
+      setMetadataMap((prev) => ({ ...prev, [config.id]: meta }));
+    } else {
+      // Falla si no estaba conectada, y da igual.
+      await invoke('disconnect_db', { id: config.id }).catch(() => undefined);
+      forgetMetadata(config.id);
+    }
+  };
+
   const handleConnect = async (config: ConnectionConfig) => {
     const connId = await connectDb(config);
     const finalConfig = { ...config, id: connId };
@@ -268,15 +311,7 @@ export function App() {
       throw err;
     }
 
-    // Las contraseñas ya están en el almacén seguro: no se guardan en la interfaz.
-    setConnections((prev) => {
-      const filtered = prev.filter((c) => c.id !== connId);
-      return [...filtered, {
-        ...finalConfig,
-        password: undefined,
-        ssh: finalConfig.ssh && { ...finalConfig.ssh, password: undefined },
-      }];
-    });
+    rememberConnection(finalConfig);
 
     // Fetch schema metadata
     const meta: DatabaseMetadata = await invoke('get_schema_metadata', { id: connId });
@@ -297,11 +332,7 @@ export function App() {
       }
 
       setConnections((prev) => prev.filter((c) => c.id !== id));
-      setMetadataMap((prev) => {
-        const copy = { ...prev };
-        delete copy[id];
-        return copy;
-      });
+      forgetMetadata(id);
 
       // Las pestañas que la usaban quedan sin conexión: cambiarlas a otra en
       // silencio podría ejecutar en una base que no es la esperada.
@@ -674,6 +705,7 @@ export function App() {
         onOpenNewConnectionModal={() => setIsNewConnModalOpen(true)}
         onLoadDemo={handleLoadDemo}
         onRefreshMetadata={handleRefreshMetadata}
+        onEditConnection={setEditingConnection}
         onDeleteConnection={handleDeleteConnection}
         onSelectTableForQuery={handleSelectTableForQuery}
         onSelectFormula={handleSelectFormula}
@@ -1078,6 +1110,17 @@ export function App() {
         onClose={() => setIsNewConnModalOpen(false)}
         onConnect={handleConnect}
       />
+
+      {editingConnection && (
+        <NewConnectionModal
+          isOpen
+          initial={editingConnection}
+          isConnected={!!metadataMap[editingConnection.id]}
+          onClose={() => setEditingConnection(null)}
+          onConnect={(config) => handleSaveEdited(config, true)}
+          onSaveOnly={(config) => handleSaveEdited(config, false)}
+        />
+      )}
     </div>
   );
 }

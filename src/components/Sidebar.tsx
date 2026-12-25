@@ -19,6 +19,7 @@ import {
   FileCode,
   HelpCircle,
   Trash2,
+  Pencil,
   Loader2,
   Download,
   Upload,
@@ -35,6 +36,7 @@ interface Props {
   onOpenNewConnectionModal: () => void;
   onLoadDemo: () => void;
   onRefreshMetadata: (id: string) => void;
+  onEditConnection: (connection: ConnectionConfig) => void;
   onDeleteConnection?: (id: string) => void;
   onSelectTableForQuery: (table: TableMetadata, schemaName: string | undefined, connectionId: string) => void;
   onSelectFormula: (
@@ -57,6 +59,7 @@ export const Sidebar: React.FC<Props> = ({
   onOpenNewConnectionModal,
   onLoadDemo,
   onRefreshMetadata,
+  onEditConnection,
   onDeleteConnection,
   onSelectTableForQuery,
   onSelectFormula,
@@ -179,6 +182,20 @@ export const Sidebar: React.FC<Props> = ({
                       <RefreshCw className="w-3 h-3" />
                     )}
                   </button>
+
+                  {conn.id !== 'demo-sqlite' && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditConnection(conn);
+                      }}
+                      disabled={isConnecting}
+                      title="Editar conexión"
+                      className="p-1 hover:text-emerald-400 hover:bg-zinc-700/60 rounded transition text-zinc-500 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                  )}
 
                   {onDeleteConnection && (
                     <button

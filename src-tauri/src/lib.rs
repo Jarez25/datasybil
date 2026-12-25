@@ -13,7 +13,7 @@ use backup::{ExportOptions, ExportSummary, ImportSummary, Progress, SqlFileInfo}
 use db::DatabaseManager;
 use edit::{ApplyResult, Change, EditColumn, EditSource};
 use history::HistoryEntry;
-use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult};
+use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult, SshConfig};
 use serde_json::Value;
 use ssh::{HostKey, KnownHosts};
 use std::path::Path;
@@ -29,7 +29,10 @@ async fn get_saved_connections(app: AppHandle) -> Result<Vec<ConnectionConfig>, 
 
 #[tauri::command]
 async fn save_connection(app: AppHandle, config: ConnectionConfig) -> Result<(), String> {
-    storage::open_store(&app)?.save(config).await
+    let store = storage::open_store(&app)?;
+    let old_ssh = saved_ssh(&store.load().await?, &config.id);
+    store.save(config).await?;
+    forget_unused_host(&app, old_ssh).await
 }
 
 #[tauri::command]
@@ -40,13 +43,21 @@ async fn delete_saved_connection(
 ) -> Result<(), String> {
     let _ = manager.disconnect(&id).await;
     let store = storage::open_store(&app)?;
-    let ssh = store.load().await?.into_iter().find(|c| c.id == id).and_then(|c| c.ssh);
+    let old_ssh = saved_ssh(&store.load().await?, &id);
     store.delete(&id).await?;
-    // Sin conexiones que lo usen, se olvida la identidad del servidor SSH.
+    forget_unused_host(&app, old_ssh).await
+}
+
+fn saved_ssh(connections: &[ConnectionConfig], id: &str) -> Option<SshConfig> {
+    connections.iter().find(|c| c.id == id)?.ssh.clone()
+}
+
+/// Sin conexiones que lo usen, se olvida la identidad del servidor SSH.
+async fn forget_unused_host(app: &AppHandle, ssh: Option<SshConfig>) -> Result<(), String> {
     if let Some(ssh) = ssh
-        && !uses_ssh_host(&store.load().await?, &ssh.host, ssh.port)
+        && !uses_ssh_host(&storage::open_store(app)?.load().await?, &ssh.host, ssh.port)
     {
-        known_hosts(&app)?.forget(&ssh.host, ssh.port).await?;
+        known_hosts(app)?.forget(&ssh.host, ssh.port).await?;
     }
     Ok(())
 }

@@ -167,7 +167,12 @@ impl<S: SecretStore> ConnectionStore<S> {
         if let Some(password) = config.password.take() {
             self.set_secret(&config.id, password).await?;
         }
-        if let Some(password) = config.ssh.as_mut().and_then(|ssh| ssh.password.take()) {
+        // Sin contraseña indicada se conserva la guardada; sin túnel, sobra.
+        let ssh_password = match config.ssh.as_mut() {
+            Some(ssh) => ssh.password.take(),
+            None => Some(String::new()),
+        };
+        if let Some(password) = ssh_password {
             self.set_secret(&ssh_secret_id(&config.id), password).await?;
         }
         config.create_if_missing = None;
@@ -315,6 +320,26 @@ mod tests {
         store.fill_password(&mut loaded).await.unwrap();
         assert_eq!(loaded.ssh.unwrap().password.as_deref(), Some("fr4se ñ"));
         assert_eq!(loaded.password.as_deref(), Some("base"));
+
+        // Editar sin escribir contraseñas conserva las dos y no duplica.
+        let mut edited = store.load().await.unwrap().remove(0);
+        edited.name = "Otro nombre".into();
+        store.save(edited).await.unwrap();
+        let mut all = store.load().await.unwrap();
+        assert_eq!(all.len(), 1);
+        let mut edited = all.remove(0);
+        assert_eq!(edited.name, "Otro nombre");
+        store.fill_password(&mut edited).await.unwrap();
+        store.fill_ssh_password(&mut edited).await.unwrap();
+        assert_eq!(edited.password.as_deref(), Some("base"));
+        assert_eq!(edited.ssh.as_ref().unwrap().password.as_deref(), Some("fr4se ñ"));
+
+        // Al quitar el túnel se borra solo su clave.
+        edited.password = None;
+        edited.ssh = None;
+        store.save(edited).await.unwrap();
+        assert_eq!(store.secrets.get("a").unwrap().as_deref(), Some("base"));
+        assert_eq!(store.secrets.get(&ssh_secret_id("a")).unwrap(), None);
         store.delete("a").await.unwrap();
         assert!(store.secrets.saved.lock().unwrap().is_empty());
     }
