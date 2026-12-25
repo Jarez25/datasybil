@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Rust-1.75%2B-orange?logo=rust" alt="Rust" />
+  <img src="https://img.shields.io/badge/Rust-1.89%2B-orange?logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/Tauri-v2-blue?logo=tauri" alt="Tauri v2" />
   <img src="https://img.shields.io/badge/React-19-61dafb?logo=react" alt="React 19" />
   <img src="https://img.shields.io/badge/TypeScript-5%2B-3178c6?logo=typescript" alt="TypeScript" />
@@ -19,7 +19,18 @@
 
 **DataSybil** es un entorno de desarrollo integrado (IDE) y cliente de bases de datos de escritorio, **open-source**, concebido como una alternativa moderna, nativa y de bajo consumo de recursos frente a herramientas tradicionales basadas en Java o Electron como **JetBrains DataGrip** y **DBeaver**.
 
-Construido combinando la seguridad de memoria y rendimiento de **Rust** en el núcleo de datos con una interfaz reactiva en **Tauri v2**, DataSybil consume menos de **100 MB de RAM**, arranca de forma instantánea y ofrece la inteligencia de código que los desarrolladores exigen para trabajar con bases de datos en **Windows** y **Linux**.
+Construido combinando la seguridad de memoria y rendimiento de **Rust** en el núcleo de datos con una interfaz reactiva en **Tauri v2**, DataSybil consume unos **140 MB de RAM** (WebView2 incluido), arranca en cerca de **1 segundo** y ofrece la inteligencia de código que los desarrolladores exigen para trabajar con bases de datos en **Windows** y **Linux**.
+
+---
+
+## ⬇️ Descargar para Windows
+
+- **[Instalador](https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.1.0_x64-setup.exe)** (6 MB): se instala solo para tu usuario, sin permisos de administrador.
+- **[Portable (.zip)](https://github.com/Jarez25/datasybil/raw/main/portable/DataSybil.zip)**: descomprime y ejecuta.
+
+La app aún no tiene firma digital. Si Windows muestra «Windows protegió su PC», pulsa **Más información** y **Ejecutar de todas formas**.
+
+Más información en la [página de DataSybil](https://landing-nu-three-87.vercel.app/).
 
 ---
 
@@ -29,12 +40,16 @@ Construido combinando la seguridad de memoria y rendimiento de **Rust** en el n�
 * **PostgreSQL:** Conexión asíncrona mediante `sqlx` con introspección profunda de esquemas y tipos.
 * **MySQL / MariaDB:** Conexión a servidores locales y remotos con soporte para todas las bases de datos del servidor y escape estricto de identificadores reservados con backticks.
 * **SQLite:** Soporte para archivos locales `.db` / `.sqlite` y base de datos en memoria para pruebas instantáneas (*Demo Store* con un clic).
+* **Túnel SSH:** conexión a MySQL y PostgreSQL a través de un servidor SSH, con contraseña o clave privada. La primera vez pide confirmar la identidad del servidor.
+* **Contraseñas seguras:** se guardan en el almacén del sistema, no en archivos de texto. Las conexiones guardadas se pueden editar.
 
 ### 2. ⚡ Editor SQL Inteligente Multi-Consulta (Estilo DataGrip)
 * **Detección de consulta bajo cursor:** Si tienes múltiples consultas separadas por punto y coma (`;`), DataSybil detecta exactamente la sentencia donde se encuentra el cursor y la resalta visualmente en el editor.
 * **Ejecución selectiva con `Ctrl + Enter`:** Presiona `Ctrl + Enter` o pulsa **Ejecutar** para correr únicamente la consulta activa en el cursor, sin necesidad de seleccionarla manualmente.
 * **Ejecución de selección:** Si seleccionas un fragmento de código, se ejecuta únicamente el bloque seleccionado.
 * **Múltiples pestañas de consola:** Cada pestaña mantiene su propio script, resultados independientes y estado de ejecución.
+* **Pestañas persistentes:** al volver a abrir la app siguen ahí, con su texto y su conexión. No se conserva el texto que contenga contraseñas de usuarios.
+* **Archivos `.sql`:** abrir, guardar y guardar como. Avisa si otro programa cambió el archivo. Admite UTF-8 de hasta 5 MB.
 - **Cancelar Consultas:** detiene la consulta en el servidor sin perder la sesión de la pestaña.
 - **Historial:** guarda en tu equipo las últimas 1000 ejecuciones (el SQL, nunca los resultados). No guarda sentencias que contengan contraseñas de usuarios.
 
@@ -60,6 +75,12 @@ Construido combinando la seguridad de memoria y rendimiento de **Rust** en el n�
   * ⏱️ **Últimas 100 líneas:** `SELECT * FROM ... ORDER BY 1 DESC LIMIT 100;`
   * ℹ️ **Ver estructura:** `DESCRIBE ...;`
   * ✏️ **Plantilla INSERT:** `INSERT INTO ... (...) VALUES (...);`
+
+### 6. 🛠️ Diseñador de Tablas y Respaldos
+* **Diseñador de tablas:** crea y modifica columnas, clave primaria, índices y llaves foráneas viendo el SQL exacto antes de aplicarlo. En tablas SQLite ya creadas solo se pueden añadir, renombrar y borrar columnas e índices.
+* **Estructura de tabla:** columnas, índices, llaves foráneas y sentencia de creación.
+* **Exportar respaldo:** genera un `.sql` de una base MySQL o SQLite.
+* **Importar `.sql`:** ejecuta archivos grandes en MySQL, PostgreSQL y SQLite, con progreso y cancelación.
 
 ---
 
@@ -150,7 +171,7 @@ sudo apt install -y nodejs
 
 ### 1. Clonar el Repositorio
 ```bash
-git clone https://github.com/tu-usuario/datasybil.git
+git clone https://github.com/Jarez25/datasybil.git
 cd datasybil
 ```
 
@@ -210,16 +231,20 @@ Las contraseñas de las conexiones se guardan en el almacén seguro del sistema 
 | Atajo | Acción |
 | :--- | :--- |
 | `Ctrl + Enter` (o `Cmd + Enter`) | Ejecutar la consulta SQL activa en la posición del cursor o el texto seleccionado. |
+| `Ctrl + O` | Abrir un archivo `.sql`. |
+| `Ctrl + S` | Guardar la pestaña en su archivo `.sql`. |
+| `Ctrl + Mayús + S` | Guardar como. |
 | `Ctrl + F` | Buscar texto en el editor SQL. |
 | `Ctrl + /` | Comentar o descomentar líneas SQL seleccionadas (`--`). |
-| `Doble Clic` en celda | Abrir el inspector de detalles de la celda. |
+| `Clic` en celda | Abrir el inspector de detalles de la celda. |
+| `Doble Clic` en celda | Editar la celda (si el resultado es editable). |
 | `Doble Clic` en tabla | Cargar y ejecutar automáticamente `SELECT * FROM tabla LIMIT 100`. |
 
 ---
 
 ## 🗺️ Roadmap de Próximas Características
 
-- [ ] Soporte para túneles SSH nativos con autenticación por clave (`russh`).
+- [x] Soporte para túneles SSH nativos con autenticación por clave (`russh`).
 - [ ] Planes de consulta visuales interactivos (`EXPLAIN / EXPLAIN ANALYZE`).
 - [ ] Diagramas Entidad-Relación (ERD) generados en SVG y exportables a Mermaid.
 - [x] Edición interactiva directa en la cuadrícula (*CRUD in-place*) con vista previa del script de mutación antes de confirmar (`COMMIT`).
