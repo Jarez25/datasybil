@@ -18,7 +18,13 @@ import {
   HardDrive,
   Clock,
   Sparkles,
-  Monitor
+  Monitor,
+  FolderOpen,
+  KeyRound,
+  DatabaseBackup,
+  PencilRuler,
+  PencilLine,
+  Square
 } from 'lucide-react';
 
 function GithubIcon({ className = "w-4 h-4" }: { className?: string }) {
@@ -35,7 +41,8 @@ export default function App() {
   const [faqOpen, setFaqOpen] = useState<number | null>(0);
 
   const repoUrl = 'https://github.com/Jarez25/datasybil';
-  const releasesUrl = 'https://github.com/Jarez25/datasybil/releases';
+  const installerUrl = '/descargas/DataSybil_0.1.0_x64-setup.exe';
+  const portableUrl = 'https://github.com/Jarez25/datasybil/raw/main/portable/DataSybil.zip';
   const cloneCmd = 'git clone https://github.com/Jarez25/datasybil.git';
 
   const copyToClipboard = (text: string) => {
@@ -56,7 +63,7 @@ export default function App() {
 
       {/* Top Banner */}
       <div className="relative z-50 border-b border-emerald-500/20 bg-emerald-950/40 backdrop-blur-md px-4 py-2 text-center text-xs font-medium text-emerald-300">
-        <span>⚡ DataSybil v0.1.0 Lanzamiento Oficial • Motor Nativo en Rust & Tauri v2</span>
+        <span>⚡ Nuevo: diseñador de tablas, túnel SSH, respaldos y archivos .sql</span>
         <a
           href={repoUrl}
           target="_blank"
@@ -78,7 +85,7 @@ export default function App() {
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-xl font-bold tracking-tight text-white">DataSybil</span>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono-code font-semibold">
+              <span className="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono-code font-semibold">
                 v0.1.0
               </span>
             </div>
@@ -86,6 +93,7 @@ export default function App() {
 
           <nav className="hidden md:flex items-center gap-8 text-sm text-zinc-400">
             <a href="#caracteristicas" className="hover:text-white transition-colors">Características</a>
+            <a href="#novedades" className="hover:text-white transition-colors">Novedades</a>
             <a href="#comparativa" className="hover:text-white transition-colors">Comparativa</a>
             <a href="#motores" className="hover:text-white transition-colors">Motores</a>
             <a href="#faq" className="hover:text-white transition-colors">Preguntas</a>
@@ -96,10 +104,11 @@ export default function App() {
               href={repoUrl}
               target="_blank"
               rel="noopener noreferrer"
+              aria-label="GitHub"
               className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-sm font-medium text-zinc-300 hover:text-white transition-all shadow-sm"
             >
               <GithubIcon className="w-4 h-4" />
-              <span>GitHub</span>
+              <span className="hidden sm:inline">GitHub</span>
             </a>
             <a
               href="#descargar"
@@ -129,19 +138,18 @@ export default function App() {
           </h1>
 
           <p className="text-lg sm:text-xl text-zinc-400 max-w-2xl mx-auto leading-relaxed">
-            Construido en <strong>Rust</strong> y <strong>Tauri v2</strong>. Conecta a <strong>PostgreSQL</strong>, <strong>MySQL</strong> y <strong>SQLite</strong> consumiendo menos de <strong>100 MB de RAM</strong>, con editor Monaco inteligente y renderizado virtualizado a 60 FPS.
+            Construido en <strong>Rust</strong> y <strong>Tauri v2</strong>. Conecta a <strong>PostgreSQL</strong>, <strong>MySQL</strong> y <strong>SQLite</strong> para consultar, editar datos, diseñar tablas y hacer respaldos, con editor Monaco inteligente y un instalador de solo <strong>6 MB</strong>.
           </p>
 
           <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-4">
             <a
-              href={releasesUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+              href={installerUrl}
+              download
               className="w-full sm:w-auto inline-flex items-center justify-center gap-3 px-6 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-base transition-all shadow-xl shadow-emerald-500/25 hover:shadow-emerald-500/40 active:scale-[0.98]"
             >
               <Download className="w-5 h-5 text-zinc-950" />
-              <span>Descargar Portable v0.1.0</span>
-              <span className="text-xs px-2 py-0.5 rounded bg-zinc-950/20 text-zinc-900 font-mono font-medium">~10 MB</span>
+              <span>Descargar para Windows</span>
+              <span className="text-xs px-2 py-0.5 rounded bg-zinc-950/20 text-zinc-900 font-mono font-medium">6 MB</span>
             </a>
 
             <a
@@ -158,9 +166,9 @@ export default function App() {
 
           {/* Quick Clone Terminal Box */}
           <div className="pt-2 flex justify-center">
-            <div className="inline-flex items-center gap-3 px-4 py-2 rounded-lg bg-zinc-900/90 border border-zinc-800 text-xs text-zinc-400 font-mono-code shadow-inner">
+            <div className="inline-flex max-w-full items-center gap-3 px-4 py-2 rounded-lg bg-zinc-900/90 border border-zinc-800 text-xs text-zinc-400 font-mono-code shadow-inner">
               <span className="text-emerald-500 select-none">$</span>
-              <span className="text-zinc-300">{cloneCmd}</span>
+              <span className="text-zinc-300 min-w-0 break-all text-left">{cloneCmd}</span>
               <button
                 onClick={() => copyToClipboard(cloneCmd)}
                 title="Copiar comando"
@@ -365,18 +373,18 @@ export default function App() {
       <section className="border-y border-zinc-800/80 bg-zinc-900/40 backdrop-blur-sm py-10">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid grid-cols-2 lg:grid-cols-4 gap-8 text-center">
           <div className="space-y-1">
-            <div className="text-3xl sm:text-4xl font-extrabold text-white font-mono-code">&lt; 100 MB</div>
+            <div className="text-3xl sm:text-4xl font-extrabold text-white font-mono-code">~140 MB</div>
             <div className="text-xs sm:text-sm text-zinc-400">Consumo de RAM en reposo</div>
-            <div className="text-[11px] text-emerald-400 font-medium">10x menos que DBeaver o DataGrip</div>
+            <div className="text-[11px] text-emerald-400 font-medium">Medido con todo incluido (WebView2)</div>
           </div>
           <div className="space-y-1">
-            <div className="text-3xl sm:text-4xl font-extrabold text-white font-mono-code">~10 MB</div>
-            <div className="text-xs sm:text-sm text-zinc-400">Tamaño del binario (.exe)</div>
-            <div className="text-[11px] text-emerald-400 font-medium">Portable y autónomo</div>
+            <div className="text-3xl sm:text-4xl font-extrabold text-white font-mono-code">6 MB</div>
+            <div className="text-xs sm:text-sm text-zinc-400">Tamaño del instalador</div>
+            <div className="text-[11px] text-emerald-400 font-medium">También en versión portable</div>
           </div>
           <div className="space-y-1">
-            <div className="text-3xl sm:text-4xl font-extrabold text-white font-mono-code">&lt; 300 ms</div>
-            <div className="text-xs sm:text-sm text-zinc-400">Tiempo de arranque en frío</div>
+            <div className="text-3xl sm:text-4xl font-extrabold text-white font-mono-code">~1 s</div>
+            <div className="text-xs sm:text-sm text-zinc-400">Tiempo de arranque</div>
             <div className="text-[11px] text-emerald-400 font-medium">Sin JVM ni esperas molestas</div>
           </div>
           <div className="space-y-1">
@@ -461,9 +469,81 @@ export default function App() {
             </div>
             <h3 className="text-xl font-bold text-white">Privacidad y Seguridad Local</h3>
             <p className="text-zinc-400 text-sm leading-relaxed">
-              Sin telemetría invasiva, sin cuentas forzadas y sin depender de servicios en la nube. Tus conexiones se guardan únicamente en tu máquina en el directorio seguro del usuario.
+              Sin telemetría invasiva, sin cuentas forzadas y sin depender de servicios en la nube. Tus conexiones se guardan solo en tu equipo y las contraseñas, cifradas en el Administrador de credenciales de Windows.
             </p>
           </div>
+        </div>
+      </section>
+
+      {/* Novedades */}
+      <section id="novedades" className="pb-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+        <div className="text-center max-w-3xl mx-auto space-y-4">
+          <h2 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">Novedades de esta versión</h2>
+          <p className="text-zinc-400 text-base sm:text-lg">
+            Lo que usas a diario en tu cliente SQL, sin salir de DataSybil.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-8 items-center">
+          <img
+            src="/disenador.png"
+            width={1728}
+            height={1152}
+            loading="lazy"
+            alt="Diseñador de tablas de DataSybil: columnas, índices y llaves foráneas, con el SQL que se va a ejecutar"
+            className="lg:col-span-3 w-full h-auto rounded-2xl border border-zinc-800/80 shadow-2xl shadow-emerald-950/30"
+          />
+          <div className="lg:col-span-2 space-y-4">
+            <div className="w-12 h-12 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
+              <PencilRuler className="w-6 h-6" />
+            </div>
+            <h3 className="text-2xl font-bold text-white">Diseñador de tablas</h3>
+            <p className="text-zinc-400 leading-relaxed">
+              Crea y modifica tablas sin escribir SQL: columnas, clave primaria, índices y llaves foráneas. Siempre ves
+              la sentencia exacta antes de aplicarla, y te avisa si un cambio puede borrar o recortar datos.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+          {[
+            {
+              Icon: PencilLine,
+              title: 'Edición de datos',
+              text: 'Doble clic en una celda para cambiarla, añade o elimina filas y revisa el SQL. Se aplican todos los cambios o ninguno.',
+            },
+            {
+              Icon: KeyRound,
+              title: 'Túnel SSH',
+              text: 'Llega a bases de datos de servidores remotos con contraseña o clave privada, comprobando la identidad del servidor.',
+            },
+            {
+              Icon: DatabaseBackup,
+              title: 'Respaldos .sql',
+              text: 'Exporta bases MySQL completas e importa archivos .sql grandes en MySQL, PostgreSQL y SQLite, con progreso.',
+            },
+            {
+              Icon: FolderOpen,
+              title: 'Pestañas y archivos',
+              text: 'Al volver a abrir la app, tus pestañas siguen ahí. Abre y guarda tus consultas en archivos .sql con Ctrl + O y Ctrl + S.',
+            },
+            {
+              Icon: Square,
+              title: 'Cancelar consultas',
+              text: 'Detén en el servidor una consulta que tarda demasiado sin perder la sesión de la pestaña.',
+            },
+            {
+              Icon: Clock,
+              title: 'Historial',
+              text: 'Recupera lo que ejecutaste antes. Se guarda solo en tu equipo, sin resultados ni sentencias con contraseñas.',
+            },
+          ].map(({ Icon, title, text }) => (
+            <div key={title} className="p-6 rounded-2xl bg-zinc-900/50 border border-zinc-800/80 space-y-3">
+              <Icon className="w-6 h-6 text-emerald-400" />
+              <h3 className="text-lg font-bold text-white">{title}</h3>
+              <p className="text-zinc-400 text-sm leading-relaxed">{text}</p>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -493,7 +573,7 @@ export default function App() {
                     <Cpu className="w-4 h-4 text-zinc-500" />
                     Consumo de RAM
                   </td>
-                  <td className="py-4 px-4 font-bold text-emerald-400 bg-emerald-500/5 font-mono-code">&lt; 100 MB</td>
+                  <td className="py-4 px-4 font-bold text-emerald-400 bg-emerald-500/5 font-mono-code">~140 MB</td>
                   <td className="py-4 px-4 text-zinc-400 font-mono-code">~850 MB - 1.2 GB</td>
                   <td className="py-4 px-4 text-zinc-400 font-mono-code">~1.2 GB - 2.5 GB</td>
                 </tr>
@@ -502,16 +582,16 @@ export default function App() {
                     <Clock className="w-4 h-4 text-zinc-500" />
                     Tiempo de Inicio
                   </td>
-                  <td className="py-4 px-4 font-bold text-emerald-400 bg-emerald-500/5 font-mono-code">&lt; 0.3 segundos</td>
+                  <td className="py-4 px-4 font-bold text-emerald-400 bg-emerald-500/5 font-mono-code">~1 segundo</td>
                   <td className="py-4 px-4 text-zinc-400 font-mono-code">~6 - 12 segundos</td>
                   <td className="py-4 px-4 text-zinc-400 font-mono-code">~8 - 15 segundos</td>
                 </tr>
                 <tr>
                   <td className="py-4 px-4 font-medium text-white flex items-center gap-2">
                     <HardDrive className="w-4 h-4 text-zinc-500" />
-                    Tamaño del Ejecutable
+                    Tamaño de la descarga
                   </td>
-                  <td className="py-4 px-4 font-bold text-emerald-400 bg-emerald-500/5 font-mono-code">~10 MB</td>
+                  <td className="py-4 px-4 font-bold text-emerald-400 bg-emerald-500/5 font-mono-code">6 MB</td>
                   <td className="py-4 px-4 text-zinc-400 font-mono-code">~140 MB</td>
                   <td className="py-4 px-4 text-zinc-400 font-mono-code">~950 MB</td>
                 </tr>
@@ -536,6 +616,9 @@ export default function App() {
               </tbody>
             </table>
           </div>
+          <p className="text-center text-xs text-zinc-500">
+            DataSybil: medido en Windows 11. DBeaver y DataGrip: valores orientativos; cambian según la versión y el equipo.
+          </p>
         </div>
       </section>
 
@@ -583,7 +666,7 @@ export default function App() {
               Comienza a usar DataSybil hoy
             </h2>
             <p className="text-zinc-400 text-base">
-              Elige cómo deseas ejecutarlo: descarga el ejecutable portable listo para usar o clona el código fuente.
+              Descarga el instalador para Windows, usa la versión portable o clona el código fuente.
             </p>
           </div>
 
@@ -597,9 +680,9 @@ export default function App() {
                 <div className="w-12 h-12 rounded-xl bg-emerald-500/20 flex items-center justify-center text-emerald-400">
                   <Monitor className="w-6 h-6" />
                 </div>
-                <h3 className="text-2xl font-bold text-white">Ejecutable Portable (.exe)</h3>
+                <h3 className="text-2xl font-bold text-white">Instalador para Windows</h3>
                 <p className="text-zinc-400 text-sm leading-relaxed">
-                  Descárgalo y ejecútalo directamente. No requiere permisos de administrador ni instalador. Llévalo en tu memoria USB o carpeta favorita.
+                  Descárgalo, ábrelo y sigue los pasos. Se instala solo para tu usuario, sin permisos de administrador.
                 </p>
                 <div className="space-y-2 pt-2 text-xs text-zinc-400">
                   <div className="flex items-center gap-2">
@@ -608,20 +691,31 @@ export default function App() {
                   </div>
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                    <span>Solo ~10.3 MB de descarga directa</span>
+                    <span>6 MB de descarga directa, sin registro</span>
                   </div>
                 </div>
               </div>
 
-              <a
-                href={releasesUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-2 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold transition-all shadow-lg shadow-emerald-500/20"
-              >
-                <Download className="w-5 h-5 text-zinc-950" />
-                <span>Descargar en GitHub Releases</span>
-              </a>
+              <div className="space-y-3">
+                <a
+                  href={installerUrl}
+                  download
+                  className="w-full inline-flex items-center justify-center gap-2 py-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold transition-all shadow-lg shadow-emerald-500/20"
+                >
+                  <Download className="w-5 h-5 text-zinc-950" />
+                  <span>Descargar instalador</span>
+                </a>
+                <a
+                  href={portableUrl}
+                  className="block text-center text-sm text-emerald-400 hover:text-emerald-300 underline underline-offset-4"
+                >
+                  Prefiero la versión portable (.zip)
+                </a>
+                <p className="text-xs text-zinc-500 leading-relaxed">
+                  La app aún no tiene firma digital, así que Windows puede mostrar «Windows protegió su PC». Para
+                  continuar, pulsa «Más información» y «Ejecutar de todas formas».
+                </p>
+              </div>
             </div>
 
             {/* Card 2: Developer Source */}
@@ -667,11 +761,11 @@ export default function App() {
           {[
             {
               q: "¿Por qué DataSybil consume tan poca memoria RAM?",
-              a: "A diferencia de DBeaver o DataGrip (que corren sobre pesadas máquinas virtuales de Java/JVM) o herramientas basadas en Electron (que levantan instancias completas de Chromium y NodeJS), DataSybil utiliza Rust para la lógica de conexión y el motor nativo de WebView2 del sistema operativo, logrando un consumo promedio de menos de 100 MB."
+              a: "A diferencia de DBeaver o DataGrip (que corren sobre pesadas máquinas virtuales de Java/JVM) o herramientas basadas en Electron (que levantan instancias completas de Chromium y NodeJS), DataSybil utiliza Rust para la lógica de conexión y el motor nativo de WebView2 del sistema operativo, con un consumo de unos 140 MB en reposo."
             },
             {
               q: "¿Mis credenciales de base de datos están seguras?",
-              a: "Totalmente. DataSybil no envía ningún dato a la nube ni incluye telemetría oculta. Tus perfiles de conexión se guardan de forma local en tu propia computadora en el directorio seguro del usuario (%APPDATA% en Windows)."
+              a: "Totalmente. DataSybil no envía ningún dato a la nube ni incluye telemetría oculta. Tus conexiones se guardan solo en tu computadora y las contraseñas van cifradas en el Administrador de credenciales de Windows, nunca en un archivo de texto."
             },
             {
               q: "¿Qué motores de bases de datos son compatibles?",
@@ -721,7 +815,7 @@ export default function App() {
         </p>
         <div className="flex justify-center gap-6 pt-2 text-zinc-400">
           <a href={repoUrl} target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">GitHub</a>
-          <a href={releasesUrl} target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">Descargas</a>
+          <a href="#descargar" className="hover:text-white transition-colors">Descargas</a>
           <a href={`${repoUrl}/issues`} target="_blank" rel="noopener noreferrer" className="hover:text-white transition-colors">Reportar Problema</a>
         </div>
       </footer>
