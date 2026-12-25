@@ -46,6 +46,8 @@ interface Props {
     connectionId: string
   ) => void;
   onShowStructure: (table: TableMetadata, schemaName: string, connectionId: string) => void;
+  /** Sin tabla, para crear una nueva. */
+  onDesign: (tableName: string | undefined, schemaName: string, connectionId: string) => void;
   onBackup: (mode: 'export' | 'import', schemaName: string, connectionId: string) => void;
   isDemoLoading: boolean;
   connectingIds?: Record<string, boolean>;
@@ -64,6 +66,7 @@ export const Sidebar: React.FC<Props> = ({
   onSelectTableForQuery,
   onSelectFormula,
   onShowStructure,
+  onDesign,
   onBackup,
   isDemoLoading,
   connectingIds = {},
@@ -261,6 +264,17 @@ export const Sidebar: React.FC<Props> = ({
                               <span className="truncate font-medium text-zinc-200">{schema.name}</span>
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onDesign(undefined, schema.name, conn.id);
+                                }}
+                                title="Nueva tabla"
+                                aria-label={`Nueva tabla en ${schema.name}`}
+                                className="p-0.5 hover:text-emerald-400 transition opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                              </button>
                               {conn.driver !== 'postgres' && (
                                 <button
                                   onClick={(e) => {
@@ -421,6 +435,18 @@ export const Sidebar: React.FC<Props> = ({
                                             <ListTree className="w-3.5 h-3.5 text-teal-400" />
                                             <span>Índices, llaves y SQL</span>
                                           </button>
+                                          {!isView && (
+                                            <button
+                                              onClick={() => {
+                                                onDesign(table.name, schema.name, conn.id);
+                                                setOpenMenuTableKey(null);
+                                              }}
+                                              className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-zinc-800 text-left text-zinc-200"
+                                            >
+                                              <Pencil className="w-3.5 h-3.5 text-emerald-400" />
+                                              <span>Modificar tabla</span>
+                                            </button>
+                                          )}
                                           <button
                                             onClick={() => {
                                               onSelectFormula('insert', table, schema.name, conn.id);

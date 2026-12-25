@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod db;
+pub mod designer;
 pub mod edit;
 pub mod export;
 pub mod history;
@@ -11,6 +12,7 @@ pub mod structure;
 
 use backup::{ExportOptions, ExportSummary, ImportSummary, Progress, SqlFileInfo};
 use db::DatabaseManager;
+use designer::{Design, Plan};
 use edit::{ApplyResult, Change, EditColumn, EditSource};
 use history::HistoryEntry;
 use models::{ColumnInfo, ConnectionConfig, DatabaseMetadata, DriverType, QueryResult, SqlValidationResult, SshConfig};
@@ -280,6 +282,41 @@ async fn table_structure(
 }
 
 #[tauri::command]
+async fn load_design(
+    id: String,
+    session_id: String,
+    schema: String,
+    table: String,
+    manager: State<'_, DatabaseManager>,
+) -> Result<Design, String> {
+    manager.load_design(&id, &session_id, &schema, &table).await
+}
+
+/// SQL que crearía la tabla (sin `old`) o que la llevaría de `old` a `new`.
+#[tauri::command]
+async fn plan_design(
+    id: String,
+    schema: String,
+    old: Option<Design>,
+    new: Design,
+    manager: State<'_, DatabaseManager>,
+) -> Result<Plan, String> {
+    manager.plan_design(&id, &schema, old.as_ref(), &new).await
+}
+
+#[tauri::command]
+async fn apply_design(
+    id: String,
+    session_id: String,
+    schema: String,
+    old: Option<Design>,
+    new: Design,
+    manager: State<'_, DatabaseManager>,
+) -> Result<(), String> {
+    manager.apply_design(&id, &session_id, &schema, old, &new).await
+}
+
+#[tauri::command]
 async fn close_session(
     session_id: String,
     manager: State<'_, DatabaseManager>,
@@ -406,6 +443,9 @@ pub fn run() {
             export_backup,
             import_sql,
             table_structure,
+            load_design,
+            plan_design,
+            apply_design,
             validate_sql,
             create_demo_sqlite,
             export_query_result

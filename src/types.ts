@@ -60,6 +60,44 @@ export interface DatabaseMetadata {
   schemas: SchemaMetadata[];
 }
 
+/** Tabla tal como la lee y escribe el diseñador. */
+export interface TableDesign {
+  name: string;
+  primary_key: string[];
+  primary_name: string | null;
+  columns: {
+    original: string | null;
+    name: string;
+    type: string;
+    nullable: boolean;
+    default: string | null;
+    auto: boolean;
+    comment: string;
+    collation: string | null;
+    on_update: string | null;
+    locked: boolean;
+  }[];
+  indexes: {
+    original: string | null;
+    name: string;
+    columns: string[];
+    unique: boolean;
+    constraint: boolean;
+    locked: boolean;
+  }[];
+  foreign_keys: {
+    original: string | null;
+    name: string;
+    columns: string[];
+    ref_schema: string;
+    ref_table: string;
+    ref_columns: string[];
+    on_update: string;
+    on_delete: string;
+    locked: boolean;
+  }[];
+}
+
 export interface ColumnInfo {
   name: string;
   data_type: string;

@@ -22,6 +22,7 @@ import { HistoryPanel } from './components/HistoryPanel';
 import { EditReview } from './components/EditReview';
 import { BackupDialog } from './components/BackupDialog';
 import { StructureView } from './components/StructureView';
+import { TableDesigner } from './components/TableDesigner';
 import {
   Play,
   Plus,
@@ -43,6 +44,7 @@ export function App() {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [metadataMap, setMetadataMap] = useState<Record<string, DatabaseMetadata>>({});
   const [isNewConnModalOpen, setIsNewConnModalOpen] = useState(false);
+  const [designing, setDesigning] = useState<{ table?: string; schema: string; connectionId: string } | null>(null);
   const [editingConnection, setEditingConnection] = useState<ConnectionConfig | null>(null);
   const [isDemoLoading, setIsDemoLoading] = useState(false);
   const [isFormulasDropdownOpen, setIsFormulasDropdownOpen] = useState(false);
@@ -75,6 +77,7 @@ export function App() {
 
   const [backup, setBackup] = useState<{ mode: 'export' | 'import'; schema: string; connectionId: string } | null>(null);
   const [structure, setStructure] = useState<{ schema: string; table: string; connectionId: string } | null>(null);
+  const designingConnection = connections.find((c) => c.id === designing?.connectionId);
   const backupConnection = connections.find((c) => c.id === backup?.connectionId);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
@@ -710,6 +713,7 @@ export function App() {
         onSelectTableForQuery={handleSelectTableForQuery}
         onSelectFormula={handleSelectFormula}
         onShowStructure={(table, schema, connectionId) => setStructure({ schema, table: table.name, connectionId })}
+        onDesign={(table, schema, connectionId) => setDesigning({ table, schema, connectionId })}
         onBackup={(mode, schema, connectionId) => setBackup({ mode, schema, connectionId })}
         isDemoLoading={isDemoLoading}
         connectingIds={connectingIds}
@@ -1103,6 +1107,17 @@ export function App() {
       )}
 
       {structure && <StructureView {...structure} onClose={() => setStructure(null)} />}
+
+      {designing && designingConnection && (
+        <TableDesigner
+          connection={designingConnection}
+          schema={designing.schema}
+          table={designing.table}
+          schemas={metadataMap[designing.connectionId]?.schemas ?? []}
+          onApplied={() => handleRefreshMetadata(designing.connectionId)}
+          onClose={() => setDesigning(null)}
+        />
+      )}
 
       {/* New Connection Modal */}
       <NewConnectionModal
