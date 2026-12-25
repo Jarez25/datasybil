@@ -1,11 +1,11 @@
 {
-  "version": "0.3.0",
-  "notes": "Exporta respaldos de PostgreSQL y se actualiza sola.",
-  "pub_date": "2026-12-25T20:02:45.234Z",
+  "version": "0.4.0",
+  "notes": "Procedimientos y funciones en el explorador: ver su código y preparar la llamada.",
+  "pub_date": "2026-12-25T20:40:22.914Z",
   "platforms": {
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSREJCMHJ1M3JhcXJjbnZHaFJxZDVWc2MxR3EwenFpRnZhL0tNS2xkNGwyQ1plWEw1MXVHV0ZDMnNoeUZicVQ4dlRIYmcwNTlrNW4zSDlEb1B5RE92VS81MERNQlg1R2drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MjI4OTQwCWZpbGU6RGF0YVN5YmlsXzAuMy4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjMuMApvTEd0bmZ1TjNhQ21VZVVkcmJseEhZSkhEREt6RWVIS1RXcDhtQnNzb0o3Wi9xNHg2MDlyRU5IbjVxRndkdVcydkpYbHJueUZCS2VYcGRoaGZ6UGpBUT09Cg==",
-      "url": "https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.3.0_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSREJCMHJ1M3JhcWw1TEh4aWQvZzlEY3EveWV2eHZjWUlpSEZCQlFEbjFYcHRrUFEvbHlRRTA2Q2NDSDhhODBNZVczcjE2VWZNVy8vWVhYYnNVc3FZM3F4ZzRzekNlM1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4MjMxMTk5CWZpbGU6RGF0YVN5YmlsXzAuNC4wX3g2NC1zZXR1cC5leGUJdmVyc2lvbjowLjQuMApHUzVSWk1rUC9MV2p6UFE3cUU0TjkxSFFkcHFQVUgwQXl4T21LTVE4WHJzY3pPcFRDUkpaT0tjUHVNODUrcGF2eDVHdDJrd0FzQkh5cFFVOG5ldURDdz09Cg==",
+      "url": "https://landing-nu-three-87.vercel.app/descargas/DataSybil_0.4.0_x64-setup.exe"
     }
   }
 }

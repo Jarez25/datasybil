@@ -41,7 +41,7 @@ export default function App() {
   const [faqOpen, setFaqOpen] = useState<number | null>(0);
 
   const repoUrl = 'https://github.com/Jarez25/datasybil';
-  const installerUrl = '/descargas/DataSybil_0.3.0_x64-setup.exe';
+  const installerUrl = '/descargas/DataSybil_0.4.0_x64-setup.exe';
   const portableUrl = 'https://github.com/Jarez25/datasybil/raw/main/portable/DataSybil.zip';
   const cloneCmd = 'git clone https://github.com/Jarez25/datasybil.git';
 
@@ -86,7 +86,7 @@ export default function App() {
             <div className="flex items-baseline gap-2">
               <span className="text-xl font-bold tracking-tight text-white">DataSybil</span>
               <span className="hidden sm:inline text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-mono-code font-semibold">
-                v0.3.0
+                v0.4.0
               </span>
             </div>
           </div>
